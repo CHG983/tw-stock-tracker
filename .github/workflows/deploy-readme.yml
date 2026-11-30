@@ -1,0 +1,39 @@
+name: deploy-readme
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Fetch README
+        run: |
+          set -euo pipefail
+          curl -sSL --fail -o /tmp/README.md "https://static.teamily.ai/files/7c1b9b48-6391-47d3-9227-c710f0ee6211/readme_new.md?tk=ZmlsZTo3YzFiOWI0OC02MzkxLTQ3ZDMtOTIyNy1jNzEwZjBlZTYyMTE6MTc5NjAzMjExMg.ZDEzZmJlMjQ5ZDQ4NWMxZjE3MWVkNTg0NDE4NzkwYzE"
+          echo "84c0d565224fadf1bd451682e34dc58768ee16599843b99486a68440903acd6a  /tmp/README.md" | sha256sum -c -
+          cp /tmp/README.md README.md
+      - name: Validate
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          s = open("README.md", encoding="utf-8").read()
+          assert "總經指標" in s, "missing 總經指標"
+          assert "FRED" in s, "missing FRED"
+          assert "MACRO_DATA" in s, "missing MACRO_DATA"
+          assert "| 7 | 抓取**總經指標**" in s, "missing step 7 row"
+          assert "| 8 | 只重寫標記之間的區塊" in s, "missing step 8 row"
+          assert len(s.encode()) > 20000, "README too small"
+          print("README validation OK", len(s.encode()))
+          PY
+      - name: Commit
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md
+          git commit -m "docs: 說明總經指標區塊與 FRED 資料來源"
+          git push origin main
