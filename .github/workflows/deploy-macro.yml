@@ -13,8 +13,8 @@ jobs:
       - name: Fetch package
         run: |
           set -euo pipefail
-          curl -sSL --fail -o /tmp/v8.tar.gz "https://static.teamily.ai/files/4db50175-5f44-4663-affa-06620d2414a1/v8.tar.gz?tk=ZmlsZTo0ZGI1MDE3NS01ZjQ0LTQ2NjMtYWZmYS0wNjYyMGQyNDE0YTE6MTc5NjAzMDU2MQ.OGNhNGRmM2Q1YzdkODVhNjU4OGZmZWVhMThkZmI0YTk"
-          echo "0172e2623ccc7c59f8d52626d2891dd4f17e5efb64f6528d32ee1e6e9d3f01ec  /tmp/v8.tar.gz" | sha256sum -c -
+          curl -sSL --fail -o /tmp/v8.tar.gz "https://static.teamily.ai/files/cae6353e-b7b5-433f-b774-97bfb4bf3893/v8.tar.gz?tk=ZmlsZTpjYWU2MzUzZS1iN2I1LTQzM2YtYjc3NC05N2JmYjRiZjM4OTM6MTc5NjAzMTA3MA.NDNiOWY2OTRmZGVlMWYyNzg3ZDMwYzI4M2E3NWQ1Yzc"
+          echo "3e307db828079d21ea135af902fa43dc6d94bd324f4b00747b49b6b9e0634d62  /tmp/v8.tar.gz" | sha256sum -c -
           tar xzf /tmp/v8.tar.gz -C .
       - name: Validate
         run: |
