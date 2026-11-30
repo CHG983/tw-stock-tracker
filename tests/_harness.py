@@ -58,6 +58,7 @@ EXPECTED_REGIONS = {
     "MASTRIP", "CXLIST", "CXMKEY", "CXNOTE", "LISTGAIN", "LISTLOSE", "LISTTSMC",
     "RANKBAR", "RANKNOTE", "AIANALYST", "AI_CHAT", "AI_CHAT_DATA", "UNIVERSE_DATA",
     "INST_DATA",
+    "CORR_DATA",
     "FOOTA", "FOOTB", "FOOTCOPY", "HTML_STATUS",
     "HTML_LASTUPD", "JS_SNAPAT", "JS_STATINIT",
 }
@@ -519,6 +520,8 @@ class FakeAPI:
 
     def __init__(self, faults: dict | None = None):
         self.faults: dict[str, str] = dict(faults or {})
+        # 以「完整 URL」為鍵的故障注入（用於 FRED／openapi 等非 TWSE 端點）。
+        self.faults_url: dict[str, str] = {}
         self.calls: list[str] = []
         self.attempts: collections.Counter = collections.Counter()
         self._months = {m for m in meta()["months"]}
@@ -585,6 +588,8 @@ class FakeAPI:
         # 總經指標走完整 URL（非 TWSE 網域），先分流，避免被 parse() 誤判。
         if url.startswith(URL_FRED) or url == URL_BWIBBU:
             self.calls.append(url)
+            if self.faults_url.get(url) == "http500":
+                raise urllib.error.HTTPError(url, 500, "Internal Server Error", None, None)
             return FakeResponse(self._body_for_url(url).encode("utf-8"))
         path, params = self.parse(url)
         self.calls.append(url)
@@ -703,9 +708,13 @@ class FrozenDatetime(datetime):
 def freeze_now(moment: datetime):
     old = FrozenDatetime.fixed
     FrozenDatetime.fixed = moment
-    with mock.patch.object(us, "datetime", FrozenDatetime):
-        yield moment
-    FrozenDatetime.fixed = old
+    # 必須用 try/finally：若測試在區塊內拋出例外而沒有還原，凍結的時鐘會外洩到
+    # 後續所有測試，讓它們全部以錯誤的「現在」執行而連帶失敗（一次錯誤變成上百個）。
+    try:
+        with mock.patch.object(us, "datetime", FrozenDatetime):
+            yield moment
+    finally:
+        FrozenDatetime.fixed = old
 
 
 def now_taipei() -> datetime:

@@ -21,9 +21,11 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import bisect
 import csv
 import io
 import json
+import math
 import os
 import re
 import ssl
@@ -684,6 +686,250 @@ def build_macro_html(macro: dict) -> str:
 
 
 # --------------------------------------------------------------------------
+# 台股 vs 美債殖利率 相關性（CORR）
+# --------------------------------------------------------------------------
+# 觀察「資金流向與利率的連動」：把加權指數（台股）與美債 10 年期殖利率畫在同一張
+# 雙軸圖上，並計算兩個相關係數。
+#
+# 對齊規則（避免前視偏誤 look-ahead bias）：
+#   台股 d 日 13:30 收盤時，美國 d 日的 10 年期殖利率尚未公布（美國當日收盤在台北
+#   時間隔日清晨）。因此台股 d 日一律對應「日期嚴格早於 d 的最後一筆美國觀測值」，
+#   絕不使用同日或未來的美國資料，否則相關係數會被未來資訊污染。
+CORR_WINDOW = 60          # 相關係數與圖表的視窗（台股交易日）
+CORR_MIN_PAIRS = 20       # 對齊後至少要有這麼多筆，否則視為資料不足
+CORR_X0, CORR_X1 = 62.0, 984.0
+CORR_Y0, CORR_Y1 = 34.0, 232.0
+
+
+def get_us10y_series() -> list[tuple[str, float]]:
+    """FRED DGS10 全序列（ISO 日期, 殖利率 %），已排序並剔除缺值。
+
+    FRED 以 "." 或空字串表示缺值（假日、未公布），必須略過，否則會被當成 0
+    而產生假的變動與假的相關係數。
+    """
+    txt = fetch_url(FRED_CSV + "DGS10")
+    lines = [ln for ln in txt.strip().splitlines() if ln.strip()]
+    if len(lines) < 2:
+        raise RuntimeError(f"FRED DGS10 回應過短（{len(lines)} 行）")
+    obs: list[tuple[str, float]] = []
+    for ln in lines[1:]:
+        parts = ln.split(",")
+        if len(parts) < 2:
+            continue
+        raw = parts[1].strip()
+        if raw in ("", ".", "NA", "NaN", "nan"):
+            continue
+        try:
+            obs.append((parts[0].strip(), float(raw)))
+        except ValueError:
+            continue
+    if len(obs) < CORR_MIN_PAIRS:
+        raise RuntimeError(f"FRED DGS10 有效觀測值不足（{len(obs)} 筆）")
+    obs.sort()
+    return obs
+
+
+def _pearson(a: list[float], b: list[float]) -> float | None:
+    """皮爾森相關係數。任一序列為常數（標準差 0）時回傳 None，不假裝是 0。"""
+    n = len(a)
+    if n < 3 or n != len(b):
+        return None
+    ma, mb = sum(a) / n, sum(b) / n
+    sa = math.sqrt(sum((x - ma) ** 2 for x in a))
+    sb = math.sqrt(sum((y - mb) ** 2 for y in b))
+    if sa == 0 or sb == 0:
+        return None
+    return sum((x - ma) * (y - mb) for x, y in zip(a, b)) / (sa * sb)
+
+
+def _nice_axis(lo_v: float, hi_v: float, n: int = 4) -> tuple[float, float, float, list[float]]:
+    """把 [lo_v, hi_v] 擴張到「好讀」的刻度（1/2/2.5/5/10 × 10^k）。"""
+    span = hi_v - lo_v
+    if span <= 0:
+        span = max(abs(hi_v) * 0.02, 1.0)
+    raw = span / n
+    mag = 10 ** math.floor(math.log10(raw))
+    step = 10 * mag
+    for m in (1, 2, 2.5, 5, 10):
+        if m * mag >= raw:
+            step = m * mag
+            break
+    lo = math.floor(lo_v / step) * step
+    hi = math.ceil(hi_v / step) * step
+    ticks: list[float] = []
+    v = lo
+    guard = 0
+    while v <= hi + step * 1e-9 and guard < 40:
+        ticks.append(round(v, 6))
+        v += step
+        guard += 1
+    return lo, hi, step, ticks
+
+
+def build_corr_snapshot(hist: list[dict]) -> dict:
+    """台股加權指數 vs 美債 10 年期殖利率的對齊序列與相關係數。
+
+    純函式（除網路抓取外）：同一份回應重跑逐位元相同，無隨機、無時間相依。
+    """
+    us = get_us10y_series()
+    us_d = [d for d, _ in us]
+    us_v = [v for _, v in us]
+
+    pairs: list[dict] = []
+    for r in hist:
+        d = r["date"].replace("/", "-")
+        # 嚴格早於台股當日 → 台股收盤時「已知」的最後一筆美國觀測值。
+        i = bisect.bisect_left(us_d, d) - 1
+        if i < 0:
+            continue
+        pairs.append({"d": d, "ix": r["close"], "y10": us_v[i]})
+    if len(pairs) < CORR_MIN_PAIRS:
+        raise RuntimeError(f"台股與美債 10Y 可對齊的交易日不足（{len(pairs)} 筆，"
+                           f"至少需要 {CORR_MIN_PAIRS} 筆）")
+
+    w = pairs[-CORR_WINDOW:]
+    ix = [p["ix"] for p in w]
+    y10 = [p["y10"] for p in w]
+    r_lvl = _pearson(ix, y10)
+    # 日變動：台股用報酬率（%），殖利率用百分點差（pp）。兩者單位不同，因此必須
+    # 各自轉成「變動」再算相關，不能直接拿水準值混算。
+    d_ix = [(w[i]["ix"] / w[i - 1]["ix"] - 1) * 100 for i in range(1, len(w))]
+    d_y10 = [w[i]["y10"] - w[i - 1]["y10"] for i in range(1, len(w))]
+    r_chg = _pearson(d_ix, d_y10)
+    if r_lvl is None:
+        raise RuntimeError("台股或美債 10Y 序列為常數，無法計算相關係數")
+
+    return {"asOf": w[-1]["d"], "start": w[0]["d"], "n": len(w),
+            "rLvl": round(r_lvl, 4),
+            "rChg": (None if r_chg is None else round(r_chg, 4)),
+            "rows": w,
+            "ixLast": w[-1]["ix"], "y10Last": w[-1]["y10"],
+            "ixChg": w[-1]["ix"] - w[0]["ix"],
+            "y10Chg": w[-1]["y10"] - w[0]["y10"]}
+
+
+def _corr_strength(r: float) -> str:
+    """依 |r| 給中文強度描述（僅描述統計強度，不代表因果）。"""
+    a = abs(r)
+    if a >= 0.7:
+        return "高度"
+    if a >= 0.4:
+        return "中度"
+    if a >= 0.2:
+        return "低度"
+    return "極低"
+
+
+def _corr_label(r: float) -> str:
+    """完整的中文相關性描述，例如「低度正相關」「極低負相關」。"""
+    sign = "正" if r > 0 else ("負" if r < 0 else "零")
+    return f"{_corr_strength(r)}{sign}相關"
+
+
+def build_corr_svg(corr: dict) -> str:
+    """雙軸折線圖：左軸台股加權指數、右軸美債 10 年期殖利率。"""
+    rows = corr["rows"]
+    n = len(rows)
+    ix = [p["ix"] for p in rows]
+    y10 = [p["y10"] for p in rows]
+
+    ix_lo, ix_hi, _, ix_ticks = _nice_axis(min(ix), max(ix), 4)
+    y_lo, y_hi, _, y_ticks = _nice_axis(min(y10), max(y10), 4)
+
+    def x_of(i: int) -> float:
+        return CORR_X0 + i * (CORR_X1 - CORR_X0) / (n - 1)
+
+    def y_ix(v: float) -> float:
+        return CORR_Y1 - (v - ix_lo) / (ix_hi - ix_lo) * (CORR_Y1 - CORR_Y0)
+
+    def y_y10(v: float) -> float:
+        return CORR_Y1 - (v - y_lo) / (y_hi - y_lo) * (CORR_Y1 - CORR_Y0)
+
+    out: list[str] = []
+    out.append(f'        <svg class="corr-svg" viewBox="0 0 1000 300" role="img" '
+               f'aria-label="台股加權指數與美債 10 年期殖利率走勢對照">')
+    out.append(f'          <title>台股加權指數（左軸）與美債 10 年期殖利率（右軸）'
+               f'，{corr["start"]} 至 {corr["asOf"]}，共 {n} 個交易日</title>')
+
+    # 水平格線 + 左右軸刻度
+    for t in ix_ticks:
+        y = y_ix(t)
+        out.append(f'          <line class="corr-grid" x1="{CORR_X0:.1f}" y1="{y:.1f}" '
+                   f'x2="{CORR_X1:.1f}" y2="{y:.1f}"/>')
+        out.append(f'          <text class="corr-ax" x="{CORR_X0 - 8:.1f}" y="{y + 4:.1f}" '
+                   f'text-anchor="end">{t:,.0f}</text>')
+    for t in y_ticks:
+        y = y_y10(t)
+        out.append(f'          <text class="corr-ax corr-ax-r" x="{CORR_X1 + 8:.1f}" '
+                   f'y="{y + 4:.1f}" text-anchor="start">{t:.2f}</text>')
+
+    # 兩條折線
+    pts_ix = " ".join(f"{x_of(i):.1f},{y_ix(v):.1f}" for i, v in enumerate(ix))
+    pts_y10 = " ".join(f"{x_of(i):.1f},{y_y10(v):.1f}" for i, v in enumerate(y10))
+    out.append(f'          <polyline class="corr-line-ix" points="{pts_ix}"/>')
+    out.append(f'          <polyline class="corr-line-y10" points="{pts_y10}"/>')
+
+    # 末端標記
+    out.append(f'          <circle class="corr-dot" cx="{x_of(n - 1):.1f}" '
+               f'cy="{y_ix(ix[-1]):.1f}" r="4.2" fill="#2b6094"/>')
+    out.append(f'          <circle class="corr-dot" cx="{x_of(n - 1):.1f}" '
+               f'cy="{y_y10(y10[-1]):.1f}" r="4.2" fill="#c2760b"/>')
+
+    # X 軸標籤：起、中、迄
+    def md(d: str) -> str:
+        return d[5:7] + "/" + d[8:10]
+
+    mid = n // 2
+    out.append(f'          <text class="corr-ax" x="{CORR_X0:.1f}" y="256" '
+               f'text-anchor="start">{md(rows[0]["d"])}</text>')
+    out.append(f'          <text class="corr-ax" x="{x_of(mid):.1f}" y="256" '
+               f'text-anchor="middle">{md(rows[mid]["d"])}</text>')
+    out.append(f'          <text class="corr-ax" x="{CORR_X1:.1f}" y="256" '
+               f'text-anchor="end">{md(rows[-1]["d"])}</text>')
+    out.append('        </svg>')
+    return "\n".join(out)
+
+
+def build_corr_html(corr: dict) -> str:
+    """相關性區塊的統計摘要與解讀（全部由資料現算，無寫死數字）。"""
+    r_lvl = corr["rLvl"]
+    r_chg = corr["rChg"]
+    lvl_label = _corr_label(r_lvl)
+
+    if r_chg is None:
+        chg_txt = "日變動相關係數無法計算（其中一序列為常數）"
+    else:
+        chg_txt = (f"改看<b>每日變動</b>，相關係數為 <b>{r_chg:+.2f}</b>"
+                   f"（{_corr_label(r_chg)}）")
+
+    ix_dir = "上漲" if corr["ixChg"] > 0 else ("下跌" if corr["ixChg"] < 0 else "持平")
+    y_dir = "走高" if corr["y10Chg"] > 0 else ("走低" if corr["y10Chg"] < 0 else "持平")
+
+    return (
+        f'    <div class="corr-stats" id="corr-stats">\n'
+        f'      <div class="corr-stat"><span class="corr-k">水準相關係數 r</span>'
+        f'<b class="corr-v">{r_lvl:+.2f}</b>'
+        f'<span class="corr-d">{lvl_label}</span></div>\n'
+        f'      <div class="corr-stat"><span class="corr-k">日變動相關係數 r</span>'
+        f'<b class="corr-v">{"—" if r_chg is None else f"{r_chg:+.2f}"}</b>'
+        f'<span class="corr-d">{"—" if r_chg is None else _corr_label(r_chg)}</span></div>\n'
+        f'      <div class="corr-stat"><span class="corr-k">期間</span>'
+        f'<b class="corr-v corr-v-s">{corr["n"]} 個交易日</b>'
+        f'<span class="corr-d">{corr["start"]} – {corr["asOf"]}</span></div>\n'
+        f'      <div class="corr-stat"><span class="corr-k">最新</span>'
+        f'<b class="corr-v corr-v-s">{corr["ixLast"]:,.2f}</b>'
+        f'<span class="corr-d">10Y {corr["y10Last"]:.2f}%</span></div>\n'
+        f'    </div>\n'
+        f'    <p class="corr-read" id="corr-read">'
+        f'近 <b>{corr["n"]}</b> 個交易日（{corr["start"]} 至 {corr["asOf"]}），'
+        f'台股加權指數與美債 10 年期殖利率的<b>水準相關係數為 {r_lvl:+.2f}</b>'
+        f'（{lvl_label}）；{chg_txt}。'
+        f'期間台股由 {corr["rows"][0]["ix"]:,.2f} {ix_dir}至 {corr["ixLast"]:,.2f}，'
+        f'10 年期殖利率由 {corr["rows"][0]["y10"]:.2f}% {y_dir}至 {corr["y10Last"]:.2f}%。'
+        f'</p>')
+
+
+# --------------------------------------------------------------------------
 # 計算
 # --------------------------------------------------------------------------
 def sma(vals: list[float], n: int) -> list[float | None]:
@@ -1322,6 +1568,11 @@ def build_regions(cfg: dict) -> dict[str, str]:
     # 絕不以空白、0 或前一日數字覆寫（與本檔一貫的 fail-closed 原則一致）。
     if cfg.get("macro"):
         R["MACRO_DATA"] = build_macro_html(cfg["macro"])
+    # 台股 vs 美債殖利率相關性：圖表與解讀全部由資料現算（無寫死數字）。
+    # 取得失敗時 cfg["corr"] 為 None → 不列入 regions，頁面既有區塊原樣保留。
+    if cfg.get("corr"):
+        R["CORR_DATA"] = (build_corr_svg(cfg["corr"]) + "\n"
+                          + build_corr_html(cfg["corr"]))
     return R
 
 
@@ -1380,7 +1631,7 @@ def verify_output(html: str, regions: dict[str, str]) -> None:
         if tag in "".join(regions.values()):
             raise RuntimeError(f"輸出內容含異常字串：{tag}")
     for region in ("SVG", "CXLIST", "LISTGAIN", "LISTLOSE", "LISTTSMC", "RANKBAR",
-                   "FOOTB", "INST_DATA", "MACRO_DATA"):
+                   "FOOTB", "INST_DATA", "MACRO_DATA", "CORR_DATA"):
         body = _region_body(html, region)
         if not body or len(body.group(2).strip()) < 50:
             raise RuntimeError(f"{region} 內容過短或空白")
@@ -1542,7 +1793,7 @@ def collect() -> dict:
           f"價格軸 {ax['lo']:,.0f}–{ax['hi']:,.0f}（{len(ax['ticks'])} 格）；"
           f"量軸上限 {vl['vmax']:,.0f} 億")
 
-    print("[7/7] 抓取總經指標（FRED 6 項 ＋ TWSE 大盤本益比）…")
+    print("[7/8] 抓取總經指標（FRED 6 項 ＋ TWSE 大盤本益比）…")
     try:
         macro = build_macro_snapshot()
         for it in macro["items"]:
@@ -1555,13 +1806,27 @@ def collect() -> dict:
         print(f"      ! 總經指標取得失敗（{type(e).__name__}: {e}）"
               f" → 保留頁面既有區塊，不覆寫")
 
+    print(f"[8/8] 計算台股 vs 美債 10 年期殖利率相關性（近 {CORR_WINDOW} 個交易日）…")
+    try:
+        corr = build_corr_snapshot(hist)
+        print(f"      → {corr['n']} 個交易日（{corr['start']} – {corr['asOf']}）；"
+              f"水準 r={corr['rLvl']:+.4f}、日變動 r="
+              f"{('—' if corr['rChg'] is None else format(corr['rChg'], '+.4f'))}；"
+              f"指數 {corr['ixLast']:,.2f}、10Y {corr['y10Last']:.2f}%")
+    except Exception as e:  # noqa: BLE001
+        # 相關性圖屬補充資訊，來源（FRED）與證交所主資料不同步。失敗時保留頁面既有
+        # 區塊並印出警告，不讓整個每日更新中斷；也絕不寫入空白或 0。
+        corr = None
+        print(f"      ! 相關性計算失敗（{type(e).__name__}: {e}）"
+              f" → 保留頁面既有區塊，不覆寫")
+
     return {"rows": rows, "date": ad, "mkt": mkt, "hist": hist, "ohlc": ohlc,
             "today_close": ohlc["close"], "prev_close": hist[-2]["close"],
             "prev_ad": hist[-2]["date"], "win": win, "win_ma5": win_ma5,
             "win_ma20": win_ma20, "win_prev": win_prev, "crosses_all": c_all,
             "crosses_in_win": c_win, "label_rows": lrows, "uni_n": len(uni),
             "gain": gain, "lose": lose, "tsmc": tsmc, "ax": ax, "vl": vl,
-            "inst": inst, "macro": macro}
+            "inst": inst, "macro": macro, "corr": corr}
 
 
 def main() -> int:

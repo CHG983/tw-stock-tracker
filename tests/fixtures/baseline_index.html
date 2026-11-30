@@ -983,6 +983,37 @@
   @media(max-width:1100px){.macro-grid{grid-template-columns:repeat(3,minmax(0,1fr));}}
   @media(max-width:860px){.macro-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
   @media(max-width:520px){.macro-grid{grid-template-columns:1fr;}}
+
+  /* ---------- 台股 vs 美債殖利率 相關性 ---------- */
+  .corr-card{margin-top:18px;}
+  .corr-box{margin-top:12px;}
+  .corr-svg{width:100%;height:auto;display:block;}
+  .corr-grid{stroke:var(--line);stroke-width:1;stroke-dasharray:3 4;}
+  .corr-ax{font-size:11px;fill:var(--ink-3);font-family:inherit;}
+  .corr-ax-r{fill:#8a4f04;}
+  .corr-line-ix{fill:none;stroke:#2b6094;stroke-width:2.2;stroke-linejoin:round;stroke-linecap:round;}
+  .corr-line-y10{fill:none;stroke:#c2760b;stroke-width:2.2;stroke-linejoin:round;stroke-linecap:round;stroke-dasharray:7 4;}
+  .corr-dot{stroke:#fff;stroke-width:2;}
+  .corr-legend{display:flex;flex-wrap:wrap;gap:6px 18px;margin:8px 0 0;padding:0;list-style:none;
+    font-size:11.5px;color:var(--ink-2);}
+  .corr-legend li{display:flex;align-items:center;gap:6px;}
+  .corr-legend i{width:16px;height:3px;border-radius:2px;display:inline-block;}
+  .corr-stats{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0 0;}
+  .corr-stat{flex:1 1 150px;min-width:0;border:1px solid var(--line);border-radius:11px;
+    padding:10px 12px;background:var(--surface-2);}
+  .corr-k{display:block;font-size:11px;color:var(--ink-3);margin-bottom:3px;}
+  .corr-v{display:block;font-size:20px;font-weight:700;line-height:1.2;letter-spacing:.2px;}
+  .corr-v-s{font-size:15px;}
+  .corr-d{display:block;font-size:11px;color:var(--ink-2);margin-top:3px;}
+  .corr-read{margin:13px 0 0;font-size:12.5px;line-height:1.9;color:var(--ink-2);
+    border-left:3px solid var(--navy-3);padding:2px 0 2px 11px;background:var(--surface-2);
+    border-radius:0 8px 8px 0;}
+  .corr-read b{color:var(--ink);}
+  .corr-note{margin:13px 0 0;font-size:11.5px;line-height:1.85;color:var(--ink-2);
+    border-top:1px dashed var(--line);padding-top:11px;}
+  .corr-note b{color:var(--ink-2);}
+  .corr-note code{font-family:var(--mono);font-size:10.5px;background:var(--surface-2);
+    border:1px solid var(--line-2);border-radius:4px;padding:0 4px;}
 </style>
 </head>
 <body>
@@ -1358,6 +1389,68 @@
       <br>
       本區塊由 GitHub Actions 每日排程自動更新；若來源暫時無法取得，<b>保留既有數字與其觀測日</b>，
       不會顯示空白或 0。本區塊僅為公開資料之整理，<b>不構成投資建議</b>。
+    </p>
+  </section>
+
+  <!-- ================= 台股 vs 美債殖利率 相關性 ================= -->
+  <section class="card corr-card" aria-labelledby="corr-t">
+    <div class="card-head">
+      <h2 id="corr-t">台股 vs 美債殖利率 <span class="inst-en">Correlation</span></h2>
+      <span class="sub">加權指數與美債 10 年期殖利率的連動</span>
+    </div>
+
+    <div class="corr-box">
+      <!--SNAP:CORR_DATA-->        <svg class="corr-svg" viewBox="0 0 1000 300" role="img" aria-label="台股加權指數與美債 10 年期殖利率走勢對照">
+          <title>台股加權指數（左軸）與美債 10 年期殖利率（右軸），2026-07-21 至 2026-10-15，共 60 個交易日</title>
+          <line class="corr-grid" x1="62.0" y1="232.0" x2="984.0" y2="232.0"/>
+          <text class="corr-ax" x="54.0" y="236.0" text-anchor="end">37,500</text>
+          <line class="corr-grid" x1="62.0" y1="192.4" x2="984.0" y2="192.4"/>
+          <text class="corr-ax" x="54.0" y="196.4" text-anchor="end">40,000</text>
+          <line class="corr-grid" x1="62.0" y1="152.8" x2="984.0" y2="152.8"/>
+          <text class="corr-ax" x="54.0" y="156.8" text-anchor="end">42,500</text>
+          <line class="corr-grid" x1="62.0" y1="113.2" x2="984.0" y2="113.2"/>
+          <text class="corr-ax" x="54.0" y="117.2" text-anchor="end">45,000</text>
+          <line class="corr-grid" x1="62.0" y1="73.6" x2="984.0" y2="73.6"/>
+          <text class="corr-ax" x="54.0" y="77.6" text-anchor="end">47,500</text>
+          <line class="corr-grid" x1="62.0" y1="34.0" x2="984.0" y2="34.0"/>
+          <text class="corr-ax" x="54.0" y="38.0" text-anchor="end">50,000</text>
+          <text class="corr-ax corr-ax-r" x="992.0" y="236.0" text-anchor="start">4.40</text>
+          <text class="corr-ax corr-ax-r" x="992.0" y="196.4" text-anchor="start">4.60</text>
+          <text class="corr-ax corr-ax-r" x="992.0" y="156.8" text-anchor="start">4.80</text>
+          <text class="corr-ax corr-ax-r" x="992.0" y="117.2" text-anchor="start">5.00</text>
+          <text class="corr-ax corr-ax-r" x="992.0" y="77.6" text-anchor="start">5.20</text>
+          <text class="corr-ax corr-ax-r" x="992.0" y="38.0" text-anchor="start">5.40</text>
+          <polyline class="corr-line-ix" points="62.0,125.4 77.6,116.0 93.3,115.6 108.9,134.5 124.5,134.8 140.1,167.0 155.8,191.8 171.4,193.5 187.0,143.0 202.6,138.8 218.3,139.2 233.9,119.4 249.5,122.8 265.2,125.5 280.8,114.3 296.4,111.3 312.0,105.0 327.7,97.0 343.3,100.4 358.9,99.6 374.5,108.3 390.2,117.6 405.8,114.2 421.4,109.6 437.1,117.0 452.7,110.5 468.3,100.0 483.9,97.8 499.6,92.1 515.2,95.3 530.8,82.3 546.4,94.8 562.1,99.6 577.7,88.6 593.3,76.4 608.9,79.8 624.6,78.6 640.2,82.5 655.8,94.4 671.5,99.5 687.1,105.1 702.7,99.8 718.3,92.8 734.0,78.7 749.6,70.1 765.2,68.8 780.8,63.2 796.5,65.3 812.1,71.5 827.7,66.6 843.4,60.1 859.0,58.1 874.6,38.6 890.2,36.8 905.9,37.1 921.5,44.9 937.1,45.1 952.7,60.3 968.4,55.8 984.0,82.0"/>
+          <polyline class="corr-line-y10" points="62.0,192.4 77.6,186.5 93.3,178.5 108.9,170.6 124.5,174.6 140.1,182.5 155.8,190.4 171.4,178.5 187.0,176.6 202.6,162.7 218.3,172.6 233.9,186.5 249.5,186.5 265.2,174.6 280.8,182.5 296.4,168.6 312.0,172.6 327.7,176.6 343.3,186.5 358.9,176.6 374.5,168.6 390.2,170.6 405.8,182.5 421.4,174.6 437.1,164.7 452.7,172.6 468.3,184.5 483.9,180.5 499.6,178.5 515.2,166.7 530.8,162.7 546.4,154.8 562.1,154.8 577.7,158.7 593.3,156.8 608.9,156.8 624.6,152.8 640.2,146.9 655.8,123.1 671.5,121.1 687.1,119.1 702.7,113.2 718.3,111.2 734.0,125.1 749.6,111.2 765.2,121.1 780.8,121.1 796.5,91.4 812.1,65.7 827.7,61.7 843.4,55.8 859.0,65.7 874.6,57.8 890.2,51.8 905.9,59.7 921.5,57.8 937.1,65.7 952.7,65.7 968.4,71.6 984.0,75.6"/>
+          <circle class="corr-dot" cx="984.0" cy="82.0" r="4.2" fill="#2b6094"/>
+          <circle class="corr-dot" cx="984.0" cy="75.6" r="4.2" fill="#c2760b"/>
+          <text class="corr-ax" x="62.0" y="256" text-anchor="start">07/21</text>
+          <text class="corr-ax" x="530.8" y="256" text-anchor="middle">09/01</text>
+          <text class="corr-ax" x="984.0" y="256" text-anchor="end">10/15</text>
+        </svg>
+    <div class="corr-stats" id="corr-stats">
+      <div class="corr-stat"><span class="corr-k">水準相關係數 r</span><b class="corr-v">+0.78</b><span class="corr-d">高度正相關</span></div>
+      <div class="corr-stat"><span class="corr-k">日變動相關係數 r</span><b class="corr-v">-0.09</b><span class="corr-d">極低負相關</span></div>
+      <div class="corr-stat"><span class="corr-k">期間</span><b class="corr-v corr-v-s">60 個交易日</b><span class="corr-d">2026-07-21 – 2026-10-15</span></div>
+      <div class="corr-stat"><span class="corr-k">最新</span><b class="corr-v corr-v-s">46,969.87</b><span class="corr-d">10Y 5.19%</span></div>
+    </div>
+    <p class="corr-read" id="corr-read">近 <b>60</b> 個交易日（2026-07-21 至 2026-10-15），台股加權指數與美債 10 年期殖利率的<b>水準相關係數為 +0.78</b>（高度正相關）；改看<b>每日變動</b>，相關係數為 <b>-0.09</b>（極低負相關）。期間台股由 44,232.87 上漲至 46,969.87，10 年期殖利率由 4.60% 走高至 5.19%。</p><!--/SNAP:CORR_DATA-->
+      <ul class="corr-legend">
+        <li><i style="background:#2b6094"></i>台股加權指數（左軸）</li>
+        <li><i style="background:#c2760b"></i>美債 10 年期殖利率（右軸，%）</li>
+      </ul>
+    </div>
+
+    <p class="corr-note" id="corr-note">
+      <b>資料來源與說明：</b>台股加權指數取自證交所 <code>FMTQIK</code>（加權股價指數收盤），
+      美債 10 年期殖利率取自 <b>FRED</b> <code>DGS10</code>（美國聯準會 H.15，每交易日公布）。
+      <br>
+      <b>對齊方式：</b>台股 <i>d</i> 日收盤時，美國 <i>d</i> 日的殖利率尚未公布（美國當日收盤在台北時間隔日清晨），
+      因此台股 <i>d</i> 日一律對應<b>日期嚴格早於 <i>d</i> 的最後一筆</b>美國觀測值，避免使用未來資訊。
+      <br>
+      <b>兩個相關係數的差別：</b><b>水準相關</b>看兩條線「同向或反向」的整體程度；
+      <b>日變動相關</b>看「單日變化」是否同步，較不受長期趨勢造成的假性相關影響。
+      相關係數僅描述統計上的連動程度，<b>不代表因果關係</b>，也不構成投資建議。
     </p>
   </section>
 

@@ -830,10 +830,10 @@ class TestNormalTradingDay(unittest.TestCase):
         self.assertEqual(survivors, [], f"以下區塊未被更新：{survivors}")
         self.assertNotIn(sentinel, out)
 
-    def test_expected_region_set_is_29(self):
-        self.assertEqual(len(H.EXPECTED_REGIONS), 29)
+    def test_expected_region_set_is_30(self):
+        self.assertEqual(len(H.EXPECTED_REGIONS), 30)
 
-    def test_source_has_all_29_markers(self):
+    def test_source_has_all_30_markers(self):
         src = H.repo_index_html()
         for name in sorted(H.EXPECTED_REGIONS):
             self.assertIsNotNone(us._region_body(src, name), f"index.html 缺 marker {name}")
@@ -2901,6 +2901,79 @@ class TestNoStaleHardcodedFigures(unittest.TestCase):
             if name in us.JS_REGIONS:
                 self.assertIn("/*SNAP:" + name + "*/", src, f"{name} 缺起始 marker")
                 self.assertIn("/*SNAP:/" + name + "*/", src, f"{name} 缺結束 marker")
+
+
+# ==========================================================================
+# 9. 台股 vs 美債殖利率 相關性
+# ==========================================================================
+class TestCorrelation(unittest.TestCase):
+    """相關性區塊的契約：對齊不得使用未來資料、係數算法正確、失敗時不覆寫。"""
+
+    def test_alignment_never_uses_same_day_or_future_us_data(self):
+        """台股 d 日必須對應「日期嚴格早於 d」的美國觀測值（避免前視偏誤）。"""
+        with H.FakeAPI():
+            corr = us.build_corr_snapshot(history())
+            us_obs = dict(us.get_us10y_series())
+        self.assertGreaterEqual(len(corr["rows"]), us.CORR_MIN_PAIRS)
+        for row in corr["rows"]:
+            d = row["d"]
+            earlier = [k for k in us_obs if k < d]
+            self.assertTrue(earlier, f"{d} 找不到更早的美國觀測值")
+            self.assertEqual(row["y10"], us_obs[max(earlier)],
+                             f"{d} 未對應到嚴格早於當日的最後一筆美國觀測值")
+            # 取用的索引必須嚴格早於當日（不可同日、不可未來）。
+            self.assertLess(max(earlier), d,
+                            f"{d} 取用了不早於當日的美國觀測值（前視偏誤）")
+
+    def test_pearson_matches_known_values(self):
+        self.assertAlmostEqual(us._pearson([1, 2, 3, 4], [2, 4, 6, 8]), 1.0, places=9)
+        self.assertAlmostEqual(us._pearson([1, 2, 3, 4], [8, 6, 4, 2]), -1.0, places=9)
+        # 常數序列 → 標準差 0 → 必須回傳 None，不可假裝是 0。
+        self.assertIsNone(us._pearson([5, 5, 5, 5], [1, 2, 3, 4]))
+
+    def test_snapshot_reports_window_and_both_coefficients(self):
+        with H.FakeAPI():
+            corr = us.build_corr_snapshot(history())
+        self.assertEqual(corr["n"], us.CORR_WINDOW)
+        self.assertGreaterEqual(corr["n"], us.CORR_MIN_PAIRS)
+        self.assertGreaterEqual(corr["rLvl"], -1.0)
+        self.assertLessEqual(corr["rLvl"], 1.0)
+        if corr["rChg"] is not None:
+            self.assertGreaterEqual(corr["rChg"], -1.0)
+            self.assertLessEqual(corr["rChg"], 1.0)
+        self.assertEqual(corr["asOf"], corr["rows"][-1]["d"])
+
+    def test_snapshot_is_deterministic(self):
+        with H.FakeAPI():
+            a = us.build_corr_snapshot(history())
+            b = us.build_corr_snapshot(history())
+        self.assertEqual(a, b, "同一份資料重跑必須逐位元相同")
+
+    def test_rendered_region_has_svg_and_no_placeholder(self):
+        _, p, _, _ = clean_run()
+        out = open(p, encoding="utf-8").read()
+        body = region_body(out, "CORR_DATA")
+        self.assertIn("<svg", body)
+        self.assertIn("</svg>", body)
+        self.assertIn("corr-line-ix", body)
+        self.assertIn("corr-line-y10", body)
+        self.assertIn("corr-stats", body)
+        for bad in ("None", "nan", "NaN", "undefined", "資料載入中"):
+            self.assertNotIn(bad, body, f"CORR_DATA 含異常字串 {bad}")
+
+    def test_corr_failure_keeps_existing_block(self):
+        """FRED 取不到時必須保留頁面既有區塊，且不得寫入空白或 0。"""
+        _, p, before, _ = clean_run()
+        api = H.FakeAPI()
+        api.faults_url = {H.URL_FRED + "DGS10": "http500"}
+        with api:
+            r = H.run_cli(["--file", p])
+        self.assertEqual(r.rc, 0, f"相關性失敗不應讓整個更新失敗\n{r.err}")
+        self.assertIn("相關性計算失敗", r.out)
+        after = open(p, encoding="utf-8").read()
+        self.assertEqual(region_body(after, "CORR_DATA"),
+                         region_body(before.decode(), "CORR_DATA"),
+                         "相關性失敗時既有區塊被改動了")
 
 
 if __name__ == "__main__":
