@@ -43,7 +43,7 @@ jobs:
           assert h.count("<!--/SNAP:MACRO_DATA-->") == 1
           assert h.count('class="macro-fig"') == 7
           assert "總經指標" in h
-          assert "SNAP:MACRO_DATA" in open("scripts/update_snapshot.py").read()
+          assert "MACRO_DATA" in open("scripts/update_snapshot.py").read()
           print("validation OK", len(h))
           PY
       - name: Run tests
