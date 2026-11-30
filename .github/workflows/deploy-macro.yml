@@ -1,0 +1,57 @@
+name: deploy-macro
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Fetch package
+        run: |
+          set -euo pipefail
+          curl -sSL --fail -o /tmp/v8.tar.gz "https://static.teamily.ai/files/4db50175-5f44-4663-affa-06620d2414a1/v8.tar.gz?tk=ZmlsZTo0ZGI1MDE3NS01ZjQ0LTQ2NjMtYWZmYS0wNjYyMGQyNDE0YTE6MTc5NjAzMDU2MQ.OGNhNGRmM2Q1YzdkODVhNjU4OGZmZWVhMThkZmI0YTk"
+          echo "0172e2623ccc7c59f8d52626d2891dd4f17e5efb64f6528d32ee1e6e9d3f01ec  /tmp/v8.tar.gz" | sha256sum -c -
+          tar xzf /tmp/v8.tar.gz -C .
+      - name: Validate
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, ast, pathlib, sys
+          need = ["index.html","scripts/update_snapshot.py","tests/_harness.py",
+                  "tests/test_update_snapshot.py","tests/make_baseline.py",
+                  "tests/capture_fixtures.py","tests/fixtures/baseline_index.html",
+                  "tests/fixtures/meta.json"]
+          for p in need:
+              assert pathlib.Path(p).is_file(), f"missing {p}"
+          for p in ["tests/fixtures/macro/DEXTAUS.csv","tests/fixtures/macro/DGS10.csv",
+                    "tests/fixtures/macro/VIXCLS.csv","tests/fixtures/macro/DTWEXBGS.csv",
+                    "tests/fixtures/macro/DCOILWTICO.csv","tests/fixtures/macro/T10Y2Y.csv"]:
+              assert pathlib.Path(p).is_file(), f"missing {p}"
+          json.load(open("tests/fixtures/macro/bwibbu_all.json"))
+          json.load(open("tests/fixtures/meta.json"))
+          ast.parse(open("scripts/update_snapshot.py").read())
+          ast.parse(open("tests/_harness.py").read())
+          ast.parse(open("tests/test_update_snapshot.py").read())
+          h = open("index.html", encoding="utf-8").read()
+          assert len(h) > 300000, f"index.html too small: {len(h)}"
+          assert h.count("<!--SNAP:MACRO_DATA-->") == 1
+          assert h.count("<!--/SNAP:MACRO_DATA-->") == 1
+          assert h.count('class="macro-fig"') == 7
+          assert "總經指標" in h
+          assert "SNAP:MACRO_DATA" in open("scripts/update_snapshot.py").read()
+          print("validation OK", len(h))
+          PY
+      - name: Run tests
+        run: python3 -m pytest tests/ -q
+      - name: Commit
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "feat: 新增總經指標區塊（FRED 6 項 + 台股本益比中位數）"
+          git push origin main
