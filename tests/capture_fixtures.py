@@ -178,12 +178,31 @@ def main() -> int:
         save(os.path.join("bfi82u", f"{p['dayDate']}.json"), t,
              "/rwd/zh/fund/BFI82U", p)
 
+    print(f"[6/6] 總經指標樣本（FRED {len(us.MACRO_SERIES)} 項 ＋ TWSE BWIBBU_ALL）")
+    # 這些樣本由 _harness.FakeAPI 讀取（tests/fixtures/macro/）。若缺少，總經與相關性
+    # 的測試會直接 AssertionError，因此必須與其他樣本一起擷取，不能只靠手動補檔。
+    #
+    # DGS10 需要「足夠長的歷史」：相關性功能要對齊 CORR_WINDOW 個台股交易日，而台股
+    # 與美股交易日不完全重疊，因此只留最近幾十筆會不足。這裡保留自 CORR_HISTORY_FROM
+    # 起算的完整區間，確保重跑擷取後相關性測試仍可通過。
+    CORR_HISTORY_FROM = "2025-01-01"
+    for _key, _name, sid, _unit, _dp, _src in us.MACRO_SERIES:
+        t = us.fetch_url(us.FRED_CSV + sid)
+        if sid == "DGS10":
+            lines = [ln for ln in t.strip().splitlines() if ln.strip()]
+            keep = [lines[0]] + [ln for ln in lines[1:]
+                                 if ln.split(",")[0].strip() >= CORR_HISTORY_FROM]
+            t = "\n".join(keep) + "\n"
+        save(os.path.join("macro", f"{sid}.csv"), t,
+             us.FRED_CSV + sid, {"series": sid})
+    save(os.path.join("macro", "bwibbu_all.json"), us.fetch_url(us.OPENAPI + "/BWIBBU_ALL"),
+         us.OPENAPI + "/BWIBBU_ALL", {})
+
     with open(os.path.join(FIX, "meta.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=2, sort_keys=True)
     total = sum(v["bytes"] for v in meta["files"].values())
     print(f"\n完成：{len(meta['files'])} 個樣本檔，合計 {total:,d} bytes → {FIX}")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
