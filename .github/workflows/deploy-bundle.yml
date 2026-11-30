@@ -1,0 +1,43 @@
+name: Deploy bundle from URL
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "URL of the tar.gz bundle to deploy"
+        required: true
+        type: string
+permissions:
+  contents: write
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Fetch and validate
+        run: |
+          set -euo pipefail
+          curl -fsSL "${{ inputs.url }}" -o /tmp/b.tar.gz
+          head -c2 /tmp/b.tar.gz | od -An -tx1 | tr -d ' \n' | grep -qi '^1f8b' || { echo "::error::not gzip"; exit 1; }
+          mkdir -p /tmp/b && tar -xzf /tmp/b.tar.gz -C /tmp/b
+          test -f /tmp/b/tests/capture_fixtures.py || { echo "::error::missing capture_fixtures.py"; exit 1; }
+          grep -qF 'CORR_HISTORY_FROM' /tmp/b/tests/capture_fixtures.py || { echo "::error::macro capture step missing"; exit 1; }
+          grep -qF 'BWIBBU_ALL' /tmp/b/tests/capture_fixtures.py || { echo "::error::bwibbu capture missing"; exit 1; }
+          python3 -m py_compile /tmp/b/tests/capture_fixtures.py
+          echo "bytes: $(wc -c < /tmp/b/tests/capture_fixtures.py)"
+      - name: Run unit tests
+        run: |
+          set -euo pipefail
+          cp /tmp/b/tests/capture_fixtures.py tests/capture_fixtures.py
+          python3 -m unittest discover -s tests -t . 2>&1 | tail -5
+      - name: Commit
+        run: |
+          set -euo pipefail
+          git config user.name "Agent"
+          git config user.email "agent@example.com"
+          git add -A
+          git diff --cached --quiet || { git commit -m "test: capture macro fixtures in capture_fixtures.py"; git push; }
+          sha256sum tests/capture_fixtures.py
