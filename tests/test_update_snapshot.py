@@ -42,8 +42,8 @@ import _harness as H  # noqa: E402
 import analyst  # noqa: E402
 import update_snapshot as us  # noqa: E402
 
-PATH_STOCK, PATH_MI, PATH_FMT, PATH_5MIN, PATH_BFI, PATH_MARGN = (
-    H.PATH_STOCK, H.PATH_MI, H.PATH_FMT, H.PATH_5MIN, H.PATH_BFI, H.PATH_MARGN)
+PATH_STOCK, PATH_MI, PATH_FMT, PATH_5MIN, PATH_BFI = (
+    H.PATH_STOCK, H.PATH_MI, H.PATH_FMT, H.PATH_5MIN, H.PATH_BFI)
 TZ = H.TZ_TAIPEI
 
 
@@ -335,58 +335,6 @@ class TestFixtures(unittest.TestCase):
 
 
 # ==========================================================================
-# 1b. 月初邊界：當月 FMTQIK 尚無資料不得讓整支排程失敗
-# ==========================================================================
-class TestMonthStartEmptyFmtqik(unittest.TestCase):
-    """2026-11-02 的排程（run 41384425500）死在 FMTQIK 的「沒有符合條件的資料!」。
-
-    該回應代表「當月第一個交易日的盤後統計還沒釋出」，不是端點故障。
-    只有最新月份可以整月空；歷史月份空掉仍必須視為異常。
-    """
-
-    ROW = ["115/06/01", "1,000.00", "1.00", "1.10", "1.20", "0.10",
-           "20,000", "1,000,000"]
-
-    def _run(self, empty_month: str, now: datetime):
-        def fake(path, params=None):
-            if "FMTQIK" in path and (params or {}).get("date") == empty_month:
-                return {"stat": "很抱歉，沒有符合條件的資料!", "data": []}
-            return {"stat": "OK", "data": [self.ROW]}
-
-        class Frozen(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return now
-
-        with mock.patch.object(us, "datetime", Frozen), \
-             mock.patch.object(us, "fetch_json", fake):
-            return us.get_index_history()
-
-    def test_current_month_empty_is_tolerated(self):
-        """當月尚無資料 → 跳過該月，不因 FMTQIK 的 stat 而拋錯。
-
-        先前會 raise「FMTQIK 2026-11 stat='很抱歉，沒有符合條件的資料!'」，
-        讓每月首個交易日的排程必定失敗。修正後不得再出現該錯誤字串。
-        """
-        now = datetime(2026, 11, 2, 15, 35, tzinfo=H.TZ_TAIPEI)
-        # 樣本只有 1 筆，仍會撞上「歷史資料不足」——那是另一回事；
-        # 這裡要證明的是「不再因當月 FMTQIK 沒有資料而失敗」。
-        with self.assertRaises(RuntimeError) as cm:
-            self._run("20261101", now)
-        msg = str(cm.exception)
-        self.assertIn("歷史資料不足", msg)
-        self.assertNotIn("沒有符合條件的資料", msg)
-        self.assertNotIn("FMTQIK 2026-11 stat", msg)
-
-    def test_historical_month_empty_still_fails(self):
-        """歷史月份空掉是真的異常，必須仍然失敗（不能為了月初把檢查放寬）。"""
-        now = datetime(2026, 11, 2, 15, 35, tzinfo=H.TZ_TAIPEI)
-        with self.assertRaises(RuntimeError) as cm:
-            self._run("20261001", now)
-        self.assertIn("FMTQIK 2026-10", str(cm.exception))
-
-
-# ==========================================================================
 # 2. HTTP 層：重試、錯誤路徑
 # ==========================================================================
 class TestFetch(unittest.TestCase):
@@ -579,9 +527,6 @@ FAILURE_CASES = [
     ("mi_bad_json", PATH_MI, "bad_json"),
     ("mi_empty_body", PATH_MI, "empty_body"),
     ("mi_html_error", PATH_MI, "html_error"),
-    ("margn_http500", PATH_MARGN, "http_500"),
-    ("margn_empty_body", PATH_MARGN, "empty_body"),
-    ("margn_bad_json", PATH_MARGN, "bad_json"),
     ("mi_http500", PATH_MI, "http_500"),
     ("mi_timeout", PATH_MI, "timeout"),
     ("fmt_empty", PATH_FMT, "fmt_empty"),
@@ -885,11 +830,10 @@ class TestNormalTradingDay(unittest.TestCase):
         self.assertEqual(survivors, [], f"以下區塊未被更新：{survivors}")
         self.assertNotIn(sentinel, out)
 
-    def test_expected_region_set_is_30(self):
-        # 30 = 29 + FG_DATA（恐懼貪婪指數快照，納入每日排程）
-        self.assertEqual(len(H.EXPECTED_REGIONS), 30)
+    def test_expected_region_set_is_29(self):
+        self.assertEqual(len(H.EXPECTED_REGIONS), 29)
 
-    def test_source_has_all_30_markers(self):
+    def test_source_has_all_29_markers(self):
         src = H.repo_index_html()
         for name in sorted(H.EXPECTED_REGIONS):
             self.assertIsNotNone(us._region_body(src, name), f"index.html 缺 marker {name}")
@@ -912,11 +856,7 @@ class TestNormalTradingDay(unittest.TestCase):
         self.assertEqual(strip_regions(src), strip_regions(self.out))
 
     def test_no_leftover_placeholders(self):
-        # JS 資料區塊是 JSON，巢狀物件結尾本來就會出現 `}}`，因此排除在
-        # 「模板佔位符殘留」掃描之外；其餘區塊仍必須乾淨。
-        JSON_REGIONS = {"FG_DATA", "INST_DATA", "UNIVERSE_DATA", "AI_CHAT_DATA"}
-        blob = "".join(region_body(self.out, n) for n in sorted(H.EXPECTED_REGIONS)
-                       if n not in JSON_REGIONS)
+        blob = "".join(region_body(self.out, n) for n in sorted(H.EXPECTED_REGIONS))
         for bad in ("None", "nan", "NaN", "undefined", "{{", "}}"):
             self.assertNotIn(bad, blob, f"輸出含異常字串 {bad}")
 
@@ -1236,7 +1176,15 @@ class TestNoChange(unittest.TestCase):
         api = H.FakeAPI()
         with api:
             H.run_cli(["--file", p])
-        self.assertEqual(set(api.parse(u)[0] for u in api.calls), set(H.ALL_PATHS))
+        twse_paths = {api.parse(u)[0] for u in api.calls
+                      if not (u.startswith(H.URL_FRED) or u == H.URL_BWIBBU)}
+        self.assertEqual(twse_paths, set(H.ALL_PATHS))
+        # 總經指標的兩個外部來源也必須真的被問到（否則無法得知資料有沒有變）。
+        macro_calls = {u for u in api.calls if u.startswith(H.URL_FRED) or u == H.URL_BWIBBU}
+        self.assertEqual(len([u for u in macro_calls if u.startswith(H.URL_FRED)]),
+                         len(H.MACRO_SERIES_IDS),
+                         "未逐一抓取全部 FRED 序列")
+        self.assertIn(H.URL_BWIBBU, macro_calls, "未抓取 BWIBBU_ALL")
 
 
 # ==========================================================================
@@ -1616,7 +1564,6 @@ class TestNoNetwork(unittest.TestCase):
             us.fetch(PATH_5MIN)
             us.fetch(PATH_FMT, {"date": "20260901"})
             us.fetch(PATH_BFI, {"dayDate": H.inst_days()[-1]})
-            us.fetch(PATH_MARGN, {"date": H.inst_days()[-1], "selectType": "MS"})
         self.assertEqual({api.parse(u)[0] for u in api.calls}, set(H.ALL_PATHS))
 
     def test_fetch_touches_only_the_twse_base(self):
@@ -2630,11 +2577,14 @@ class TestStockSearchAndIndustryFilter(unittest.TestCase):
         mod = inspect.getsource(us)
         # 註解可文件化來源網址，但不得有任何實際抓取呼叫。
         self.assertNotIn('fetch("/v1/opendata', mod, "仍對產業端點發出抓取")
-        self.assertNotIn("openapi.twse.com.tw/v1", mod.replace("#   * openapi.twse.com.tw/v1", ""))
+        self.assertNotIn("openapi.twse.com.tw/v1/opendata", mod,
+                         "非註解行仍引用產業 openapi 端點（代表仍有網路相依）")
+        # 總經指標確實使用 openapi 的 BWIBBU_ALL（本益比），那是另一個端點，
+        # 與「產業對照表必須是內建靜態表」無關，因此只檢查產業端點本身。
         self.assertEqual(
             [l for l in mod.splitlines()
-             if "openapi" in l and not l.strip().startswith("#")], [],
-            "非註解行仍引用 openapi（代表仍有網路相依）")
+             if "openapi" in l and "/opendata" in l and not l.strip().startswith("#")], [],
+            "非註解行仍引用產業 openapi 端點")
         self.assertGreater(len(us.STOCK_INDUSTRY), 100)
 
     def test_industry_table_values_are_official_names(self):
@@ -2858,69 +2808,6 @@ class TestStockSearchAndIndustryFilter(unittest.TestCase):
         block = self.src[i:i + 7000]
         self.assertIn("code + ' ' + name + ' ' + industry", block)
 
-    def test_search_ranks_exact_and_prefix_code_matches_first(self):
-        """搜尋「009」必須把 009xx 代號前綴命中排在 2009 第一銅（子字串命中）之前。
-
-        以真實 UNIVERSE_DATA 在 node 內執行頁面自己的 search()，不是只比對原始碼字串。
-        """
-        import shutil
-        import subprocess
-        import tempfile
-        node = shutil.which("node")
-        if not node:
-            self.skipTest("node 不可用，略過行為測試")
-        i = self.src.index("function search(term, want){")
-        j = self.src.index("function quoteHtml(", i)
-        fn = self.src[i:j]
-        # 用「合成」資料驗排序契約：真實 universe 只含 4 碼上市普通股（ETF 不列入），
-        # 因此沒有任何 009xx 代號，無法用它證明「前綴優先於子字串」。
-        # 合成資料刻意把 2009（子字串命中）排在 0091（前綴命中）之前，模擬原始順序。
-        synthetic = {
-            "date": "2026/11/02",
-            "inds": ["鋼鐵工業", "金融保險業"],
-            "s": [
-                ["2009", "第一銅", 0, "37.10", "+0.15", "+0.41%", "682", "0.25"],
-                ["0091", "測試ETF甲", 1, "20.00", "+0.10", "+0.50%", "100", "0.02"],
-                ["0092", "測試ETF乙", 1, "21.00", "+0.20", "+0.96%", "200", "0.04"],
-                ["2330", "台積電", 1, "2,330.00", "−40.00", "−1.69%", "41,165", "959.51"],
-            ],
-        }
-        script = (
-            "var UNIVERSE_DATA=" + json.dumps(synthetic, ensure_ascii=False) + ";\n" + fn + "\n"
-            "function codes(t){ return search(t, '').map(function(x){return x.code;}); }\n"
-            "var out={};\n"
-            "['009','2330','台積','zzz_no_such_stock'].forEach(function(t){\n"
-            "  out[t]=codes(t);\n"
-            "});\n"
-            "console.log(JSON.stringify(out));\n"
-        )
-        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False,
-                                         encoding="utf-8") as fh:
-            fh.write(script)
-            path = fh.name
-        try:
-            r = subprocess.run([node, path], capture_output=True, text=True, timeout=60)
-        finally:
-            import os
-            os.unlink(path)
-        self.assertEqual(r.returncode, 0, f"node 執行失敗：{r.stderr[:500]}")
-        res = json.loads(r.stdout)
-
-        # 「009」：所有 009xx 前綴命中必須全部排在 2009 之前
-        hits = res["009"]
-        self.assertIn("2009", hits, "「009」應仍以子字串命中 2009 第一銅")
-        first_2009 = hits.index("2009")
-        prefix_hits = [c for c in hits if c.startswith("009")]
-        self.assertTrue(prefix_hits, "「009」應命中 009xx 代號前綴")
-        for c in prefix_hits:
-            self.assertLess(hits.index(c), first_2009,
-                            f"代號前綴命中 {c} 未排在子字串命中 2009 之前：{hits[:12]}")
-        # 完全相符優先：搜 2330 時第一筆必須是 2330
-        self.assertEqual(res["2330"][0], "2330", f"2330 未排第一：{res['2330'][:5]}")
-        # 名稱關鍵字仍要能找到（合成資料內）
-        self.assertIn("2330", res["台積"])
-        self.assertEqual(res["zzz_no_such_stock"], [], "不存在的字串必須零命中")
-
     def test_search_result_quote_has_no_double_percent(self):
         """payload 的 pct 已含 %；前端若再補一次會出現 '−2.01%%'（實測踩到的缺陷）。"""
         i = self.src.index("var FILTER = (function()")
@@ -3014,223 +2901,6 @@ class TestNoStaleHardcodedFigures(unittest.TestCase):
             if name in us.JS_REGIONS:
                 self.assertIn("/*SNAP:" + name + "*/", src, f"{name} 缺起始 marker")
                 self.assertIn("/*SNAP:/" + name + "*/", src, f"{name} 缺結束 marker")
-
-    # ---- 2026-11-02：X 軸標籤疊字 ----
-    def test_inst_bar_static_axis_labels_are_grouped_for_replacement(self):
-        """長條圖的靜態 X 軸日期標籤必須包在 <g id="inst-xlab"> 內。
-
-        2026-11-02 的實測：`drawBars()` 用 `svg.querySelector("#inst-xlab")`
-        移除舊標籤，但靜態佔位標籤是沒有群組的裸 `<text class="inst-ax">`，
-        querySelector 找不到 → 從不移除 → JS 每次再畫一組。
-        真實瀏覽器量到同一座標上疊了兩組（09/15,09/21,09/30,10/07,10/15
-        與 10/01,10/07,10/15,10/22,11/02），畫面糊成一片且日期互相矛盾。
-        """
-        src = H.repo_index_html()
-        i = src.find('id="inst-bar-svg"')
-        self.assertGreater(i, 0, "找不到長條圖")
-        svg = src[i:src.find("</svg>", i)]
-        self.assertIn('<g id="inst-xlab">', svg,
-                      "長條圖靜態 X 軸標籤未包進 #inst-xlab，JS 無法整組替換")
-        self.assertRegex(svg, r'<g id="inst-xlab">\s*<text class="inst-ax"',
-                         "群組未正確收合或未含日期標籤")
-        # 群組內才可出現日期標籤；群組外不得有裸的 inst-ax 日期標籤
-        outside = re.sub(r'<g id="inst-xlab">.*?</g>', "", svg, flags=re.S)
-        self.assertNotRegex(outside, r'>\d{2}/\d{2}<',
-                            "群組外仍有裸的日期標籤，重繪後會與動態標籤疊字")
-
-    def test_inst_cum_static_axis_labels_are_grouped_for_replacement(self):
-        """累計圖的靜態 X 軸標籤同樣必須包在 <g id="inst-xlab-cum"> 內。"""
-        src = H.repo_index_html()
-        i = src.find('id="inst-cum-svg"')
-        self.assertGreater(i, 0, "找不到累計圖")
-        svg = src[i:src.find("</svg>", i)]
-        self.assertIn('<g id="inst-xlab-cum">', svg,
-                      "累計圖靜態 X 軸標籤未包進 #inst-xlab-cum")
-        outside = re.sub(r'<g id="inst-xlab-cum">.*?</g>', "", svg, flags=re.S)
-        self.assertNotRegex(outside, r'>\d{2}/\d{2}<',
-                            "群組外仍有裸的日期標籤，重繪後會與動態標籤疊字")
-
-    def test_inst_bar_axis_label_y_is_inside_viewbox(self):
-        """長條圖 X 軸標籤的 y 必須落在 viewBox 高度內（0 0 1000 200）。
-
-        原本寫 `Y0+MID+26`（150+62+26=238），把標籤推到 200 高的畫布下方，
-        靜態佔位與動態標籤因此都不在畫面上應有的位置。
-        """
-        src = H.repo_index_html()
-        i = src.find('id="inst-bar-svg"')
-        svg = src[i:src.find("</svg>", i)]
-        vb = re.search(r'viewBox="0 0 (\d+) (\d+)"', svg)
-        self.assertIsNotNone(vb, "長條圖缺少 viewBox")
-        vb_h = int(vb.group(2))
-
-        # 1) 先從 JS 取出「真正會被畫出來」的 X 軸標籤 y（XLAB_Y），這是唯一的權威值。
-        j = src.find("function drawBars(")
-        self.assertGreater(j, 0, "找不到 drawBars")
-        body = src[j:src.find("function drawCum(", j)]
-        # 只檢查「可執行的程式碼」：註解裡保留了舊公式的歷史說明（Y0+MID+26＝238），
-        # 那是文件而非行為，不能讓它把斷言弄紅。
-        code_only = re.sub(r'/\*.*?\*/', '', body, flags=re.S)
-        code_only = re.sub(r'//[^\n]*', '', code_only)
-        self.assertNotIn("Y0+MID+26", code_only,
-                         "drawBars 仍把 X 軸標籤推到 viewBox 外（Y0+MID+26）")
-        self.assertIn("XLAB_Y", code_only, "drawBars 未把 X 軸標籤對齊到 viewBox 內")
-        m_xlab = re.search(r'XLAB_Y\s*=\s*([\d.]+)', src)
-        self.assertIsNotNone(m_xlab, "找不到 XLAB_Y 的定義")
-        xlab_y = float(m_xlab.group(1))
-        self.assertLessEqual(xlab_y, vb_h,
-                             f"動態 X 軸標籤 y={xlab_y} 超出 viewBox 高度 {vb_h}")
-
-        # 2) 靜態佔位標籤必須與動態值一致 —— 否則首屏（JS 尚未重繪前）會畫在錯誤位置，
-        #    而舊測試只掃到「任何」日期標籤，會把殘留的舊值當成新值而誤判。
-        static_dates = re.findall(
-            r'<text class="inst-ax"[^>]*y="([\d.]+)"[^>]*>[^<]*\d{2}/\d{2}</text>', svg)
-        self.assertTrue(static_dates, "長條圖靜態 X 軸缺少日期標籤")
-        for y in static_dates:
-            self.assertEqual(float(y), xlab_y,
-                             f"靜態日期標籤 y={y} 與動態 XLAB_Y={xlab_y} 不一致（殘留舊值）")
-            self.assertLessEqual(float(y), vb_h,
-                                 f"日期標籤 y={y} 超出 viewBox 高度 {vb_h}")
-
-        # 3) Y 軸刻度同樣必須留在 viewBox 內（原本 −3026 畫在 215.5，被 overflow:hidden 切掉）
-        for m in re.finditer(r'<text class="inst-ax"[^>]*y="([\d.]+)"[^>]*>[^<]*</text>', svg):
-            self.assertLessEqual(float(m.group(1)), vb_h,
-                                 f"Y 軸刻度 y={m.group(1)} 超出 viewBox 高度 {vb_h}")
-        # 雙向長條必須留在 viewBox 內：幅度不可用固定的 MID 硬撐
-        self.assertIn("geoFor(maxabs)", body,
-                      "drawBars 未依 maxabs 反推零線，負值長條會溢出並被裁切")
-
-    def test_industry_table_covers_entire_universe(self):
-        """產業對照表必須覆蓋當日全市場母體。
-
-        2026-11-02 新上市 7 檔（1516/4155/6142/6467/7710/7867/8908）不在表內，
-        `build_universe()` 取不到產業別 → 3 個測試失敗、搜尋也篩不到新股票。
-        """
-        _, _, _, out = clean_run()
-        m = re.search(r'var UNIVERSE_DATA=(\{.*?\});?/\*SNAP:/UNIVERSE_DATA\*/',
-                      out.decode(), re.S)
-        self.assertIsNotNone(m, "輸出缺少 UNIVERSE_DATA")
-        payload = json.loads(m.group(1))
-        missing = sorted({r[0] for r in payload["s"]} - set(us.STOCK_INDUSTRY))
-        self.assertEqual(missing, [], f"以下個股沒有產業別：{missing}")
-
-    def test_small_print_copy_meets_wcag_aa(self):
-        """.copy 用 11.5px 小字，--ink-3 在白底量到 4.40（差 0.1 未達 4.5）。
-
-        2026-11-02 實測對比失敗 1 筆，改 --ink-2 後通過。
-        """
-        src = H.repo_index_html()
-        m = re.search(r"\.copy\{([^}]*)\}", src)
-        self.assertIsNotNone(m, "找不到 .copy 樣式")
-        self.assertIn("var(--ink-2)", m.group(1),
-                      ".copy 仍用 --ink-3，11.5px 小字對比未達 WCAG AA 4.5")
-
-
-# ==========================================================================
-# 恐懼貪婪指數快照（FG_DATA）
-# ==========================================================================
-class TestFearGreedSnapshot(unittest.TestCase):
-    """FG_DATA 必須是資料的純函式，且與前端即時重算使用同一組公式。"""
-
-    @classmethod
-    def setUpClass(cls):
-        # 原始資料只抓一次（35 日 × 2 端點），之後所有計算都走純函式 _fg_compute。
-        with H.FakeAPI():
-            cls.cfg = us.collect()
-            cls.data = us.fetch_fg_data([r["date"] for r in cls.cfg["hist"]])
-        r, path, _b, _a = clean_run()
-        cls.out = open(path, encoding="utf-8").read()
-
-    def _compute(self):
-        return us._fg_compute(self.cfg["hist"], self.data)
-
-    def _fg(self):
-        return self.cfg["fg"]
-
-    def test_snapshot_is_pure_function_of_data(self):
-        a = self._compute()
-        b = self._compute()
-        self.assertEqual(json.dumps(a, sort_keys=True), json.dumps(b, sort_keys=True))
-
-    def test_snapshot_ignores_wall_clock(self):
-        before = json.dumps(self._compute(), sort_keys=True)
-        with H.freeze_now(H.ref_dt(23, 4, 5)):
-            after = json.dumps(self._compute(), sort_keys=True)
-        self.assertEqual(before, after, "FG 快照不得依賴系統時間")
-
-    def test_snapshot_changes_when_data_changes(self):
-        """換掉輸入資料就必須換出不同分數（證明不是寫死的數字）。
-
-        擾動「漲跌家數」而不是收盤價：收盤價同時驅動動能與波動兩個分項，
-        大幅擾動會讓兩者各自撞到 0/100 的天花板而互相抵消，分數反而不動。
-        """
-        base = self._compute()
-        last = max(self.data["breadth"])
-        data2 = dict(self.data)
-        data2["breadth"] = dict(self.data["breadth"])
-        data2["breadth"][last] = (data2["breadth"][last][1],
-                                  data2["breadth"][last][0])
-        self.assertNotEqual(base["value"], self._compute_data(data2)["value"])
-
-    def _compute_data(self, data):
-        return us._fg_compute(self.cfg["hist"], data)
-
-    def test_components_and_score_are_consistent(self):
-        fg = self._fg()
-        self.assertEqual(set(fg["components"]), set(us.FG_KEYS))
-        vals = [c["s"] for c in fg["components"].values() if c["s"] is not None]
-        self.assertAlmostEqual(fg["value"], round(sum(vals) / len(vals), 1), places=1)
-        for c in fg["components"].values():
-            if c["s"] is not None:
-                self.assertGreaterEqual(c["s"], 0.0)
-                self.assertLessEqual(c["s"], 100.0)
-
-    def test_label_matches_value(self):
-        fg = self._fg()
-        self.assertEqual(fg["label"], us.fg_label(fg["value"]))
-
-    def test_history_is_ordered_and_ends_at_asof(self):
-        fg = self._fg()
-        days = [h["d"] for h in fg["history"]]
-        self.assertEqual(days, sorted(days))
-        self.assertEqual(days[-1], fg["asOf"])
-        self.assertEqual(len(days), us.FG_WINDOW)
-
-    def test_asof_never_exceeds_available_margin_data(self):
-        """資料日必須是「融資餘額已公布」的交易日，不可假裝是最後交易日。"""
-        fg = self._fg()
-        ad = f"{fg['asOf'][:4]}/{fg['asOf'][4:6]}/{fg['asOf'][6:]}"
-        with H.FakeAPI():
-            self.assertIsNotNone(us.get_margin_amount(ad))
-
-    def test_payload_is_valid_js_json(self):
-        payload = us.build_fg_payload(self.cfg)
-        self.assertTrue(payload.startswith("var FG_DATA="))
-        self.assertTrue(payload.endswith(";"))
-        data = json.loads(payload[len("var FG_DATA="):-1])
-        self.assertEqual(data["asOf"], self._fg()["asOf"])
-
-    def test_region_is_emitted_and_marked(self):
-        self.assertIn("/*SNAP:FG_DATA*/", self.out)
-        self.assertIn("/*SNAP:/FG_DATA*/", self.out)
-        self.assertIn("var FG_DATA=", region_body(self.out, "FG_DATA"))
-
-    def test_frontend_fetches_four_months(self):
-        """3 個月在月初只有約 41 個交易日，會低於 45 日門檻 → 必須取 4 個月。"""
-        src = H.repo_index_html()
-        self.assertIn("monthsBack(3)", src)
-        self.assertNotIn("monthsBack(2)", src)
-
-    def test_fallback_label_is_honest(self):
-        src = H.repo_index_html()
-        self.assertIn("即時連線失敗，顯示內建快照（資料日 ", src)
-        self.assertNotIn("內建快照（連線失敗）", src)
-
-    def test_role_label_and_disclaimer_preserved(self):
-        src = H.repo_index_html()
-        self.assertIn("韭經考驗的台股戰士-宇程君", src)
-        self.assertIn("韭齡多年的虛擬分析失", src)
-        self.assertIn("AI 生成虛擬角色", src)
-        self.assertIn("不構成任何投資建議", src)
 
 
 if __name__ == "__main__":

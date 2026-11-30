@@ -40,7 +40,6 @@ import analyst
 # 常數：座標系統完全沿用 v5（viewBox 0 0 1000 420，60 點等距）
 # --------------------------------------------------------------------------
 BASE = "https://www.twse.com.tw"
-PATH_MARGN = "/rwd/zh/marginTrading/MI_MARGN"
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 
@@ -63,10 +62,6 @@ HISTORY_MONTHS = 18
 # 「法人資金動向」快照要重算幾個交易日。前端圖表固定以 20 個交易日為一組
 # （長條圖 60 根、外資累計線 20 點），故此值必須與頁面前端契約一致。
 INST_WINDOW = 20
-# 「恐懼貪婪指數」快照要保留幾個交易日的歷史走勢（與頁面圖表一致）。
-FG_WINDOW = 30
-# 恐懼貪婪指數的槓桿分項需要「近 6 個交易日」的融資餘額，因此額外多抓 5 日。
-FG_EXTRA = 5
 PRICE_LO_Y, PRICE_HI_Y = 240.8, 57.7    # 主圖最下／最上格線
 AREA_FLOOR_Y = 250.0
 VOL_BASE_Y = 380.0
@@ -82,7 +77,7 @@ MINUS = "\u2212"                        # U+2212，頁面統一使用的負號
 # 位於 <script> 內的區塊必須用 JS 區塊註解標記：HTML 註解（<!-- -->）在
 # <script> 內會被瀏覽器視為「單行註解」，會把整個 JS 敘述註解掉而使頁面失效。
 JS_REGIONS = {"JS_SNAPAT", "JS_STATINIT", "AI_CHAT_DATA", "UNIVERSE_DATA",
-              "INST_DATA", "FG_DATA"}
+              "INST_DATA"}
 
 TZ_TAIPEI = timezone(timedelta(hours=8))
 
@@ -398,14 +393,6 @@ def get_index_history() -> list[dict]:
         j = fetch_json("/rwd/zh/afterTrading/FMTQIK",
                        {"date": f"{y}{m:02d}01", "response": "json"})
         if j.get("stat") != "OK":
-            # 當月的 FMTQIK 在「該月第一個交易日的盤後統計釋出前」一律回
-            # stat='很抱歉，沒有符合條件的資料!'。這是「當月尚無資料」，不是端點故障；
-            # 先前一律 raise RuntimeError，於是每月 1 日（或當月首個交易日）的排程必定失敗
-            # ——2026-11-02 的 run 41384425500 就是這樣掛掉的，連帶讓頁面停在 10/30。
-            # 只有「最新月份」允許整月空；歷史月份仍必須有資料，否則就是真的異常。
-            if (y, m) == (today.year, today.month) and not (j.get("data") or []):
-                print(f"      ! FMTQIK {y}-{m:02d} 當月尚無資料（月初統計未釋出），先跳過")
-                continue
             raise RuntimeError(f"FMTQIK {y}-{m:02d} stat={j.get('stat')!r}")
         for r in (j.get("data") or []):
             close = n2(r[4])
@@ -531,6 +518,169 @@ def build_inst_payload(cfg: dict) -> str:
     return ("var INST_DATA="
             + json.dumps(cfg["inst"], ensure_ascii=False,
                          separators=(",", ":")) + ";")
+
+
+# --------------------------------------------------------------------------
+# 總經指標（MACRO）
+# --------------------------------------------------------------------------
+OPENAPI = "https://openapi.twse.com.tw/v1/exchangeReport"
+FRED_CSV = "https://fred.stlouisfed.org/graph/fredgraph.csv?id="
+
+# (key, 顯示名稱, FRED series id, 單位, 小數位, 來源說明)
+MACRO_SERIES = (
+    ("usdtwd", "美元／新臺幣", "DEXTAUS", "元", 2, "FRED DEXTAUS（聯準會 H.10，每日）"),
+    ("ust10y", "美債 10 年殖利率", "DGS10", "%", 2, "FRED DGS10（每日）"),
+    ("vix", "VIX 恐慌指數", "VIXCLS", "", 2, "FRED VIXCLS（每日）"),
+    ("dxy", "美元指數（廣義）", "DTWEXBGS", "", 2, "FRED DTWEXBGS（每週）"),
+    ("wti", "WTI 原油", "DCOILWTICO", "美元", 2, "FRED DCOILWTICO（每日）"),
+    ("t10y2y", "10Y−2Y 利差", "T10Y2Y", "%", 2, "FRED T10Y2Y（每日）"),
+)
+
+
+def fetch_url(url: str, *, tries: int = 3, timeout: int = 60) -> str:
+    """抓取任意 URL（非 TWSE 端點）。
+
+    FRED 對「帶 User-Agent」的請求會直接斷線（實測 RemoteDisconnected），
+    但「不帶 UA」可正常回應，因此先以不帶 UA 嘗試，再退回帶 UA；
+    兩者皆失敗才進入重試。
+    """
+    last: Exception | None = None
+    for attempt in range(1, tries + 1):
+        for hdrs in ({}, {"User-Agent": UA, "Accept": "*/*"}):
+            try:
+                req = urllib.request.Request(url, headers=hdrs)
+                with urllib.request.urlopen(req, timeout=timeout, context=_SSL_OK) as r:
+                    if r.status != 200:
+                        raise RuntimeError(f"HTTP {r.status}")
+                    raw = r.read()
+                if not raw:
+                    raise RuntimeError("空回應")
+                return raw.decode("utf-8-sig", errors="replace")
+            except Exception as e:  # noqa: BLE001
+                last = e
+        if attempt < tries:
+            time.sleep(1.5 * attempt)
+    raise RuntimeError(f"取得失敗：{url}（{type(last).__name__}: {last}）")
+
+
+def fred_last(series_id: str) -> tuple[str, float, float | None]:
+    """回傳 FRED 序列的（最新觀測日, 最新值, 前一個有效值）。
+
+    FRED 的 CSV 以 "." 或空字串表示缺值（假日、未公布），必須略過，
+    否則會把缺值當成 0 而產生錯誤的漲跌。
+    """
+    txt = fetch_url(FRED_CSV + series_id)
+    lines = [ln for ln in txt.strip().splitlines() if ln.strip()]
+    if len(lines) < 2:
+        raise RuntimeError(f"FRED {series_id} 回應過短（{len(lines)} 行）")
+    if len(lines[0].split(",")) < 2:
+        raise RuntimeError(f"FRED {series_id} 表頭異常：{lines[0]!r}")
+    obs: list[tuple[str, float]] = []
+    for ln in lines[1:]:
+        parts = ln.split(",")
+        if len(parts) < 2:
+            continue
+        raw = parts[1].strip()
+        if raw in ("", ".", "NA", "NaN", "nan"):
+            continue
+        try:
+            obs.append((parts[0].strip(), float(raw)))
+        except ValueError:
+            continue
+    if len(obs) < 2:
+        raise RuntimeError(f"FRED {series_id} 有效觀測值不足（{len(obs)} 筆）")
+    return obs[-1][0], obs[-1][1], obs[-2][1]
+
+
+def roc_to_iso(s: str) -> str:
+    """民國 7 碼日期（如 1151127）轉 ISO（2026-11-27）。"""
+    s = (s or "").strip()
+    if len(s) != 7 or not s.isdigit():
+        raise RuntimeError(f"無法解析民國日期：{s!r}")
+    return f"{int(s[:3]) + 1911:04d}-{s[3:5]}-{s[5:7]}"
+
+
+def _median(vals: list[float]) -> float:
+    v = sorted(vals)
+    n = len(v)
+    return v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2
+
+
+def twse_pe() -> tuple[str, float]:
+    """台股大盤本益比：以 BWIBBU_ALL 全部上市個股的本益比取中位數。
+
+    證交所並未直接提供「大盤本益比」單一數值，故此處以個股本益比
+    **中位數** 代表，並在頁面明確標示為中位數，避免被誤讀為官方大盤本益比。
+    取中位數而非平均，是因為少數極端值（例如 PE 數百倍）會嚴重扭曲平均。
+    """
+    txt = fetch_url(OPENAPI + "/BWIBBU_ALL")
+    try:
+        rows = json.loads(txt)
+    except json.JSONDecodeError as e:
+        raise RuntimeError(f"BWIBBU_ALL JSON 解析失敗（{e}）") from e
+    if not isinstance(rows, list) or not rows:
+        raise RuntimeError("BWIBBU_ALL 回應格式異常（非陣列或為空）")
+    date = roc_to_iso(rows[0].get("Date", ""))
+    pes = [v for v in (n2(r.get("PEratio")) for r in rows) if v is not None and v > 0]
+    if len(pes) < 100:
+        raise RuntimeError(f"BWIBBU_ALL 有效本益比過少（{len(pes)} 檔）")
+    return date, _median(pes)
+
+
+def build_macro_snapshot() -> dict:
+    """總經指標快照：FRED 6 項 ＋ TWSE 大盤本益比（中位數）。
+
+    純函式（除網路抓取外）：同一份回應重跑逐位元相同，無隨機、無時間相依。
+    任一序列抓取或解析失敗即 raise，由呼叫端決定是否保留頁面既有區塊。
+    """
+    items: list[dict] = []
+    for key, name, sid, unit, dp, src in MACRO_SERIES:
+        d, v, p = fred_last(sid)
+        items.append({"k": key, "n": name, "v": round(v, dp),
+                      "p": round(p, dp), "d": d, "u": unit, "dp": dp, "src": src})
+    d, v = twse_pe()
+    items.append({"k": "pe", "n": "台股大盤本益比（中位數）", "v": round(v, 2),
+                  "p": None, "d": d, "u": "倍", "dp": 2,
+                  "src": "TWSE BWIBBU_ALL（每日收盤後）"})
+    return {"asOf": max(it["d"] for it in items), "items": items}
+
+
+def _macro_card(it: dict) -> str:
+    dp, unit = it["dp"], it["u"]
+    v, p = it["v"], it["p"]
+    if p is None:
+        chg = '<span class="macro-chg is-flat">—</span>'
+        prev = '<span class="macro-prev">前值 —</span>'
+    else:
+        d = v - p
+        if abs(d) < 0.5 * 10 ** (-dp):
+            chg = '<span class="macro-chg is-flat">持平</span>'
+        else:
+            cls = "is-up" if d > 0 else "is-down"
+            arrow = "▲" if d > 0 else "▼"
+            # 箭頭已表示方向，數值一律取絕對值，避免出現「▼ −0.06」的雙重負號。
+            chg = f'<span class="macro-chg {cls}">{arrow} {abs(d):,.{dp}f}</span>'
+        prev = f'<span class="macro-prev">前值 {p:,.{dp}f}</span>'
+    unit_html = f"<small>{esc(unit)}</small>" if unit else ""
+    return (
+        '      <div class="macro-fig">\n'
+        f'        <div class="macro-fig-t"><b>{esc(it["n"])}</b>'
+        f'<span>{esc(it["d"])}</span></div>\n'
+        f'        <div class="macro-v">{v:,.{dp}f}{unit_html}</div>\n'
+        f'        <div class="macro-meta">{chg}{prev}</div>\n'
+        '      </div>')
+
+
+def build_macro_html(macro: dict) -> str:
+    """總經指標區塊的靜態 HTML（SNAP:MACRO）。
+
+    直接由伺服器端渲染，不依賴前端 JS，因此即使瀏覽器無法連外也看得到數字。
+    """
+    cards = "\n".join(_macro_card(it) for it in macro["items"])
+    return (
+        f'    <p class="macro-asof" id="macro-sub">各指標最新觀測日不同（見卡片右上）；'
+        f'最新一筆為 {esc(macro["asOf"])}。單位與小數位依各指標慣例。</p>\n'
+        f'    <div class="macro-grid" id="macro-grid">\n{cards}\n    </div>')
 
 
 # --------------------------------------------------------------------------
@@ -862,207 +1012,6 @@ def rank_bar(records: list[dict]) -> str:
 # --------------------------------------------------------------------------
 # 組裝 marker 內容
 # --------------------------------------------------------------------------
-# --------------------------------------------------------------------------
-# 恐懼貪婪指數（FG_DATA）
-# --------------------------------------------------------------------------
-# 本區塊的公式必須與 index.html 內前端 `live()` 的實作「逐項一致」：
-# 同一份 TWSE 資料，前端即時重算與後端快照必須得到相同分數，否則使用者按
-# 「更新」會看到數字跳動，卻分不清是資料更新還是公式不同。
-#
-# 純函式契約：只依 cfg（已抓好的 TWSE 資料）計算，不讀系統時間、不用隨機數。
-FG_KEYS = ("momentum", "volatility", "breadth", "turnover", "leverage", "institution")
-
-
-def fg_clamp(x: float) -> float:
-    return max(0.0, min(100.0, x))
-
-
-def fg_label(v: float) -> str:
-    return ("極度恐懼" if v <= 24 else "恐懼" if v <= 44 else "中性"
-            if v <= 55 else "貪婪" if v <= 75 else "極度貪婪")
-
-
-def get_breadth(ad_date: str) -> tuple[int, int]:
-    """MI_INDEX type=MS：當日上漲／下跌家數（股票，非整體市場）。"""
-    j = fetch_json("/rwd/zh/afterTrading/MI_INDEX",
-                   {"date": ad_date.replace("/", ""), "type": "MS", "response": "json"})
-    if "stat" in j and j.get("stat") != "OK":
-        raise NotReadyError(f"MI_INDEX {ad_date} stat={j.get('stat')!r}")
-    for t in (j.get("tables") or []):
-        if not (t and t.get("data")):
-            continue
-        cols = [str(c) for c in (t.get("fields") or []) if c is not None]
-        first = [str(c) for c in t["data"][0] if c is not None]
-        sig = "|".join([str(t.get("title") or "")] + cols + first)
-        if "漲跌證券數合計" in sig or "漲跌證券數" in sig or "整體市場" in sig:
-            up = down = None
-            for r in t["data"]:
-                if len(r) < 3:
-                    continue
-                key = str(r[0])
-                if key.startswith("上漲"):
-                    up = _parse_cnt(r[2])[0]
-                elif key.startswith("下跌"):
-                    down = _parse_cnt(r[2])[0]
-            if up is None or down is None:
-                raise RuntimeError(f"MI_INDEX {ad_date} 漲跌家數表缺少上漲／下跌列")
-            return up, down
-    raise RuntimeError(f"MI_INDEX {ad_date} 找不到漲跌證券數合計表")
-
-
-def get_margin_amount(ad_date: str) -> float | None:
-    """MI_MARGN：融資金額（仟元）當日餘額。非交易日回 None。"""
-    j = fetch_json(PATH_MARGN, {"date": ad_date.replace("/", ""),
-                                "selectType": "MS", "response": "json"})
-    if j.get("stat") != "OK":
-        return None
-    for t in (j.get("tables") or []):
-        for r in (t.get("data") or []):
-            if str(r[0]).startswith("融資金額") and len(r) > 5:
-                return n2(r[5])
-    return None
-
-
-def _fg_vol(closes: list[float], i: int) -> float:
-    """以 i 為最後一日的 20 日年化波動度（母體標準差，與前端一致）。"""
-    rets = [(closes[k] - closes[k - 1]) / closes[k - 1] for k in range(i - 19, i + 1)]
-    mu = sum(rets) / 20
-    sd = (sum((r - mu) ** 2 for r in rets) / 20) ** 0.5
-    return sd * (252 ** 0.5) * 100
-
-
-def build_fg_snapshot(hist: list[dict], data: dict | None = None) -> dict:
-    """外層薄包裝：需要時才抓資料，讓計算本身（`_fg_compute`）可單獨測試。"""
-    days = [r["date"] for r in hist]
-    if data is None:
-        data = fetch_fg_data(days)
-    return _fg_compute(hist, data)
-
-
-def fetch_fg_data(days: list[str]) -> dict:
-    """抓 FG 所需的逐日原始資料（融資餘額、三大法人、漲跌家數）。
-
-    唯一會碰網路的地方；`_fg_compute` 只吃這份 dict，因此測試可快取一次。
-    """
-    # 多抓 1 日：最新交易日可能尚未公布融資餘額，錨定後仍需完整 FG_WINDOW + FG_EXTRA。
-    scan = days[-(FG_WINDOW + FG_EXTRA + 1):]
-    margin: dict[str, float] = {}
-    inst: dict[str, float] = {}
-    breadth: dict[str, tuple[int, int]] = {}
-    for d in scan:
-        m = get_margin_amount(d)
-        if m is None:
-            # 融資餘額比收盤行情晚公布。尚未公布就略過該日（由 _fg_compute 往回錨定），
-            # 但若連歷史日期都缺，代表端點真的壞了 —— 這種情況才 raise。
-            continue
-        g = inst_buy_sell(d)
-        if g is None:
-            continue
-        margin[d] = m
-        # BFI82U 單位為「元」，amt 為「億元」；分項是「5 日買賣超 ÷ 5 日成交金額」，
-        # 兩者必須同單位，否則會差 8 個數量級。
-        inst[d] = g["total"] / 1e8
-        breadth[d] = get_breadth(d)
-    if len(margin) < FG_WINDOW + FG_EXTRA:
-        raise NotReadyError(
-            f"可用融資餘額僅 {len(margin)} 日，不足 {FG_WINDOW + FG_EXTRA} 日")
-    return {"margin": margin, "inst": inst, "breadth": breadth}
-
-
-def _fg_compute(hist: list[dict], data: dict) -> dict:
-    """由 FMTQIK 交易日序列 + 逐日 MI_INDEX／MI_MARGN／BFI82U 計算 FG_DATA。
-
-    - 交易日清單一律取自 FMTQIK（與頁面走勢圖同一來源），日期不會錯位。
-    - 任一必要端點缺資料即 raise，絕不以 0 或前一日數字代替。
-    - 歷史走勢逐日重算（非沿用舊快照），因此排程中斷後也能自我修復。
-    """
-    days = [r["date"] for r in hist]
-    need = FG_WINDOW + FG_EXTRA + 20
-    if len(days) < need:
-        raise RuntimeError(f"FMTQIK 交易日不足 {need} 日（僅 {len(days)} 日）")
-
-    # 錨定「所有必要資料都已公布」的最後一個交易日。
-    # 收盤行情（STOCK_DAY_ALL／FMTQIK）約 13:5x 換日，但融資餘額（MI_MARGN）與
-    # 三大法人（BFI82U）要更晚才公布；若直接以 FMTQIK 最後一日為錨，盤後執行
-    # 排程時會因為「當日融資尚未公布」而整支程式失敗。此處改為往回找第一個
-    # 資料齊備的交易日，並在輸出中明確標示該資料日（不假裝是最後交易日）。
-    anchor = None
-    for d in reversed(days):
-        if d in data["margin"] and d in data["inst"]:
-            anchor = d
-            break
-    if anchor is None:
-        raise NotReadyError("找不到融資餘額與三大法人資料皆齊備的交易日")
-    if anchor != days[-1]:
-        print(f"      ! 融資／法人資料尚未公布至 {days[-1]}，恐懼貪婪指數以 {anchor} 為資料日")
-    days = days[:days.index(anchor) + 1]
-
-    closes = [r["close"] for r in hist]
-    amts = [r["amt"] for r in hist]
-    idx = {d: i for i, d in enumerate(days)}
-
-    win = days[-FG_WINDOW:]
-    # 先抓齊所需日期的原始資料（每日一次，避免重複請求）
-    margin = data["margin"]
-    inst = data["inst"]
-    breadth = data["breadth"]
-
-    rows: list[dict] = []
-    for d in win:
-        i = idx[d]
-        ma20 = sum(closes[i - 19:i + 1]) / 20
-        dev = (closes[i] - ma20) / ma20 * 100
-
-        vol = _fg_vol(closes, i)
-        vma = sum(_fg_vol(closes, k) for k in range(i - 19, i + 1)) / 20
-
-        up, down = breadth[d]
-        br = up / (up + down) if (up + down) > 0 else None
-
-        aw = amts[i - 19:i + 1]
-        vr = amts[i] / (sum(aw) / len(aw)) if all(a is not None for a in aw) else None
-        dirn = 1 if closes[i] >= closes[i - 5] else -1
-
-        d5 = days[i - 5]
-        lev = (margin[d] - margin[d5]) / margin[d5] * 100 if margin[d5] else None
-
-        ins5 = [inst[days[k]] for k in range(i - 4, i + 1)]
-        amt5 = [amts[k] for k in range(i - 4, i + 1)]
-        n5 = (sum(ins5) / sum(amt5) * 100) if all(a is not None for a in amt5) and sum(amt5) else None
-
-        comp = {
-            "momentum": {"s": fg_clamp(50 + dev * 8), "v": dev},
-            "volatility": {"s": fg_clamp(50 + (vma - vol) / vma * 100), "v": vol},
-            "breadth": {"s": None if br is None else fg_clamp(br * 100), "v": br},
-            "turnover": {"s": None if vr is None else fg_clamp(50 + dirn * (vr - 1) * 100), "v": vr},
-            "leverage": {"s": None if lev is None else fg_clamp(50 + lev * 4), "v": lev},
-            "institution": {"s": None if n5 is None else fg_clamp(50 + n5 * 3), "v": n5},
-        }
-        vals = [comp[k]["s"] for k in FG_KEYS if comp[k]["s"] is not None]
-        if not vals:
-            raise RuntimeError(f"FG {d} 所有分項皆無值")
-        score = round(sum(vals) / len(vals), 1)
-        rows.append({"d": d.replace("/", ""), "v": score, "c": comp})
-
-    last = rows[-1]
-    return {"asOf": last["d"], "value": last["v"], "label": fg_label(last["v"]),
-            "components": last["c"],
-            "history": [{"d": r["d"], "v": r["v"]} for r in rows]}
-
-
-def build_fg_payload(cfg: dict) -> str:
-    """FG_DATA 的內建快照，供前端儀表板與走勢圖直接繪製。
-
-    前端契約（與 index.html 內 `render()` 完全一致）：
-        {"asOf":"YYYYMMDD","value":24.0,"label":"極度恐懼",
-         "components":{"momentum":{"s","v"},…},
-         "history":[{"d":"YYYYMMDD","v":24.0},…]}
-    """
-    return ("var FG_DATA="
-            + json.dumps(cfg["fg"], ensure_ascii=False,
-                         separators=(",", ":")) + ";")
-
-
 def build_regions(cfg: dict) -> dict[str, str]:
     rows, ad = cfg["rows"], cfg["date"]
     dt = ad_to_dt(ad)
@@ -1368,9 +1317,11 @@ def build_regions(cfg: dict) -> dict[str, str]:
     R["UNIVERSE_DATA"] = build_universe_payload(cfg)
     # 法人資金動向：由 BFI82U（三大法人買賣超）＋ FMTQIK（成交金額／指數）重算。
     R["INST_DATA"] = build_inst_payload(cfg)
-    # 恐懼貪婪指數：由 FMTQIK／MI_INDEX／MI_MARGN／BFI82U 逐日重算，
-    # 與前端即時重算使用同一組公式，因此快照與即時值不會互相矛盾。
-    R["FG_DATA"] = build_fg_payload(cfg)
+    # 總經指標：由 FRED（6 項）＋ TWSE BWIBBU_ALL（大盤本益比中位數）產生。
+    # 取得失敗時 cfg["macro"] 為 None → 不列入 regions，頁面既有區塊原樣保留；
+    # 絕不以空白、0 或前一日數字覆寫（與本檔一貫的 fail-closed 原則一致）。
+    if cfg.get("macro"):
+        R["MACRO_DATA"] = build_macro_html(cfg["macro"])
     return R
 
 
@@ -1429,7 +1380,7 @@ def verify_output(html: str, regions: dict[str, str]) -> None:
         if tag in "".join(regions.values()):
             raise RuntimeError(f"輸出內容含異常字串：{tag}")
     for region in ("SVG", "CXLIST", "LISTGAIN", "LISTLOSE", "LISTTSMC", "RANKBAR",
-                   "FOOTB", "INST_DATA"):
+                   "FOOTB", "INST_DATA", "MACRO_DATA"):
         body = _region_body(html, region)
         if not body or len(body.group(2).strip()) < 50:
             raise RuntimeError(f"{region} 內容過短或空白")
@@ -1496,23 +1447,23 @@ def atomic_write(path: str, text: str) -> None:
 # main
 # --------------------------------------------------------------------------
 def collect() -> dict:
-    print("[1/6] 抓取 STOCK_DAY_ALL（全市場每日收盤行情）…")
+    print("[1/7] 抓取 STOCK_DAY_ALL（全市場每日收盤行情）…")
     rows, ad = get_stock_day_all()
     print(f"      → {len(rows):,d} 檔，資料日期 {ad}")
 
-    print("[2/6] 抓取 MI_INDEX type=MS（成交金額、漲跌家數）…")
+    print("[2/7] 抓取 MI_INDEX type=MS（成交金額、漲跌家數）…")
     mkt = get_market_stats(ad)
     print(f"      → 總成交金額 {mkt['total_amt'] / 1e8:,.2f} 億元、"
           f"整體 上漲 {mkt['mkt_up']:,d} / 下跌 {mkt['mkt_down']:,d} / "
           f"持平 {mkt['mkt_flat']:,d}；股票 上漲 {mkt['up']:,d} / "
           f"下跌 {mkt['down']:,d} / 持平 {mkt['flat']:,d}")
 
-    print(f"[3/6] 抓取 FMTQIK（近 {HISTORY_MONTHS} 個月加權指數歷史）…")
+    print(f"[3/7] 抓取 FMTQIK（近 {HISTORY_MONTHS} 個月加權指數歷史）…")
     hist = get_index_history()
     hd = [r["date"] for r in hist]
     print(f"      → {len(hist):,d} 個交易日（{hd[0]} – {hd[-1]}）")
 
-    print("[4/6] 抓取 MI_5MINS_HIST（當日開高低收）並做一致性驗證…")
+    print("[4/7] 抓取 MI_5MINS_HIST（當日開高低收）並做一致性驗證…")
     # STOCK_DAY_ALL 與 FMTQIK／MI_5MINS_HIST 由 TWSE 非同步更新：盤中可能出現其中一端已到
     # 當日、另一端尚停在前一交易日的情況（2026-10-15 13:5x 實測即撞上：STOCK_DAY_ALL 已到
     # 10/15，FMTQIK 最後一日仍為 10/14），造成整支程式 direct 失敗。相差 1 個日曆日內視為
@@ -1556,7 +1507,7 @@ def collect() -> dict:
     c_win.sort(key=lambda x: x["wi"])
     lrows = assign_label_rows(c_win)
 
-    print("[5/6] 計算母體、漲跌幅排行與圖表座標 …")
+    print("[5/7] 計算母體、漲跌幅排行與圖表座標 …")
     uni = rank_universe(rows)
     if len(uni) < 100:
         raise RuntimeError(f"可用個股母體過少（{len(uni)} 檔）")
@@ -1574,18 +1525,13 @@ def collect() -> dict:
         raise RuntimeError(f"走勢圖區間成交金額不完整（{len(amts)}/{N_WINDOW}）")
     vl = vol_layout(max(amts))
 
-    print(f"[6/6] 抓取 BFI82U（近 {INST_WINDOW} 個交易日三大法人買賣超）…")
+    print(f"[6/7] 抓取 BFI82U（近 {INST_WINDOW} 個交易日三大法人買賣超）…")
     inst = build_inst_snapshot(hist)
     last_inst = inst["rows"][-1]
     print(f"      → {len(inst['rows'])} 個交易日（{inst['rows'][0]['d']} – {last_inst['d']}）；"
           f"外資 {last_inst['f']:+,.1f}、投信 {last_inst['t']:+,.1f}、"
           f"自營商 {last_inst['dl']:+,.1f}、合計 {last_inst['tot']:+,.1f} 億元；"
           f"區間外資累計 {inst['cumF'][-1]:+,.1f} 億元")
-
-    print(f"[7/7] 計算恐懼貪婪指數快照（近 {FG_WINDOW} 個交易日，逐日重算）…")
-    fg = build_fg_snapshot(hist)
-    print(f"      → 資料日 {fg['asOf']}：{fg['value']:.1f}（{fg['label']}）；"
-          f"歷史 {len(fg['history'])} 日（{fg['history'][0]['d']} – {fg['history'][-1]['d']}）")
 
     print(f"      → 母體 {len(uni):,d} 檔；漲幅首 {gain[0]['code']} "
           f"{gain[0]['pct']:+.2f}%；跌幅首 {lose[0]['code']} {lose[0]['pct']:+.2f}%；"
@@ -1595,13 +1541,27 @@ def collect() -> dict:
           f"區間內交叉 {len(c_win)} 筆／全期 {len(c_all)} 筆；"
           f"價格軸 {ax['lo']:,.0f}–{ax['hi']:,.0f}（{len(ax['ticks'])} 格）；"
           f"量軸上限 {vl['vmax']:,.0f} 億")
+
+    print("[7/7] 抓取總經指標（FRED 6 項 ＋ TWSE 大盤本益比）…")
+    try:
+        macro = build_macro_snapshot()
+        for it in macro["items"]:
+            print(f"      → {it['n']}：{it['v']:,.{it['dp']}f} {it['u']}（{it['d']}）")
+    except Exception as e:  # noqa: BLE001
+        # 總經指標屬補充資訊，來源（FRED／openapi）與證交所主資料不同步。
+        # 失敗時保留頁面既有區塊並印出警告，不讓整個每日更新因此中斷；
+        # 但也絕不寫入空白或 0 —— 既有數字與其觀測日會原樣留著。
+        macro = None
+        print(f"      ! 總經指標取得失敗（{type(e).__name__}: {e}）"
+              f" → 保留頁面既有區塊，不覆寫")
+
     return {"rows": rows, "date": ad, "mkt": mkt, "hist": hist, "ohlc": ohlc,
             "today_close": ohlc["close"], "prev_close": hist[-2]["close"],
             "prev_ad": hist[-2]["date"], "win": win, "win_ma5": win_ma5,
             "win_ma20": win_ma20, "win_prev": win_prev, "crosses_all": c_all,
             "crosses_in_win": c_win, "label_rows": lrows, "uni_n": len(uni),
             "gain": gain, "lose": lose, "tsmc": tsmc, "ax": ax, "vl": vl,
-            "inst": inst, "fg": fg}
+            "inst": inst, "macro": macro}
 
 
 def main() -> int:
