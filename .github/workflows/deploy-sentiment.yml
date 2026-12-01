@@ -32,15 +32,7 @@ jobs:
           grep -q 'SENTIMENT' /tmp/b/tests/_harness.py || { echo "::error::harness not updated"; exit 1; }
           python3 -m py_compile /tmp/b/scripts/update_snapshot.py /tmp/b/tests/_harness.py /tmp/b/tests/test_update_snapshot.py
           echo "validation OK"
-      - name: Run unit tests
-        run: |
-          set -euo pipefail
-          cp /tmp/b/scripts/update_snapshot.py scripts/update_snapshot.py
-          cp /tmp/b/tests/_harness.py tests/_harness.py
-          cp /tmp/b/tests/test_update_snapshot.py tests/test_update_snapshot.py
-          cp /tmp/b/tests/fixtures/baseline_index.html tests/fixtures/baseline_index.html
-          python3 -m pytest tests/test_update_snapshot.py -q 2>&1 | tail -20
-      - name: Commit
+      - name: Stage all files
         run: |
           set -euo pipefail
           cp /tmp/b/index.html index.html
@@ -50,6 +42,14 @@ jobs:
           cp /tmp/b/tests/test_update_snapshot.py tests/test_update_snapshot.py
           cp /tmp/b/tests/fixtures/baseline_index.html tests/fixtures/baseline_index.html
           mkdir -p versions/v10 && cp /tmp/b/versions/v10/index.html versions/v10/index.html
+          echo "staged"
+      - name: Run unit tests
+        run: |
+          set -euo pipefail
+          python3 -m pytest tests/test_update_snapshot.py -q 2>&1 | tail -20
+      - name: Commit
+        run: |
+          set -euo pipefail
           git config user.name "Agent"
           git config user.email "agent@example.com"
           git add -A
