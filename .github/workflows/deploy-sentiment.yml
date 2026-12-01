@@ -1,0 +1,57 @@
+name: Deploy sentiment bundle
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "URL of the bundle tarball"
+        required: true
+        type: string
+permissions:
+  contents: write
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and validate
+        run: |
+          set -euo pipefail
+          curl -fsSL "${{ inputs.url }}" -o /tmp/b.tar.gz
+          head -c2 /tmp/b.tar.gz | od -An -tx1 | tr -d ' \n' | grep -qi '^1f8b' || { echo "::error::not gzip"; exit 1; }
+          mkdir -p /tmp/b && tar -xzf /tmp/b.tar.gz -C /tmp/b
+          for f in index.html README.md scripts/update_snapshot.py tests/_harness.py tests/test_update_snapshot.py tests/fixtures/baseline_index.html versions/v10/index.html; do
+            test -f "/tmp/b/$f" || { echo "::error::missing $f"; exit 1; }
+          done
+          size=$(wc -c < /tmp/b/index.html); echo "index.html bytes: $size"
+          [ "$size" -ge 300000 ] || { echo "::error::index.html too small"; exit 1; }
+          grep -q 'SNAP:SENTIMENT' /tmp/b/index.html || { echo "::error::SENTIMENT marker missing"; exit 1; }
+          grep -q 'sent-vix-val' /tmp/b/index.html || { echo "::error::vix panel missing"; exit 1; }
+          grep -q 'sent-fg-val' /tmp/b/index.html || { echo "::error::fg panel missing"; exit 1; }
+          grep -q 'sent-read' /tmp/b/index.html || { echo "::error::read block missing"; exit 1; }
+          grep -q 'build_sentiment_snapshot' /tmp/b/scripts/update_snapshot.py || { echo "::error::builder missing"; exit 1; }
+          grep -q 'SENTIMENT' /tmp/b/tests/_harness.py || { echo "::error::harness not updated"; exit 1; }
+          python3 -m py_compile /tmp/b/scripts/update_snapshot.py /tmp/b/tests/_harness.py /tmp/b/tests/test_update_snapshot.py
+          echo "validation OK"
+      - name: Run unit tests
+        run: |
+          set -euo pipefail
+          cp /tmp/b/scripts/update_snapshot.py scripts/update_snapshot.py
+          cp /tmp/b/tests/_harness.py tests/_harness.py
+          cp /tmp/b/tests/test_update_snapshot.py tests/test_update_snapshot.py
+          cp /tmp/b/tests/fixtures/baseline_index.html tests/fixtures/baseline_index.html
+          python3 -m pytest tests/test_update_snapshot.py -q 2>&1 | tail -20
+      - name: Commit
+        run: |
+          set -euo pipefail
+          cp /tmp/b/index.html index.html
+          cp /tmp/b/README.md README.md
+          cp /tmp/b/scripts/update_snapshot.py scripts/update_snapshot.py
+          cp /tmp/b/tests/_harness.py tests/_harness.py
+          cp /tmp/b/tests/test_update_snapshot.py tests/test_update_snapshot.py
+          cp /tmp/b/tests/fixtures/baseline_index.html tests/fixtures/baseline_index.html
+          mkdir -p versions/v10 && cp /tmp/b/versions/v10/index.html versions/v10/index.html
+          git config user.name "Agent"
+          git config user.email "agent@example.com"
+          git add -A
+          git diff --cached --quiet || { git commit -m "feat: add market sentiment block (VIX vs fear-greed side by side)"; git push; }
+          sha256sum index.html
