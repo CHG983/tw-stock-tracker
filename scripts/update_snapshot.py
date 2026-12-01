@@ -930,6 +930,253 @@ def build_corr_html(corr: dict) -> str:
 
 
 # --------------------------------------------------------------------------
+# 市場情緒（SENTIMENT）：VIX 與恐懼貪婪指數並排
+# --------------------------------------------------------------------------
+# 兩個指標量的是不同市場、不同方法：
+#   · VIX 是 CBOE 以 S&P 500 選擇權隱含波動率編製的官方指數（此處取 FRED VIXCLS）
+#   · 恐懼貪婪指數是本頁自行以台股資料編製（見該區塊說明），非官方指數
+# 因此本區塊**不把兩者合成單一分數**（那會製造一個不存在的指標），
+# 而是並排呈現、各自標示來源與觀測日，再給一句「同向／分歧」的判讀。
+SENT_WINDOW = 30          # 走勢圖與「近期」統計的觀測筆數
+SENT_PCTL_MAX = 252       # 百分位最多回看筆數（約一年交易日）
+SENT_MIN_OBS = 20         # 少於此筆數視為資料不足，寧可失敗也不給假數字
+
+# VIX 分區。門檻為市場慣用的粗略分界，**非官方定義**，僅供閱讀輔助。
+VIX_ZONES = (
+    (12.0, "極度平靜", "#0a7d43"),
+    (20.0, "平靜", "#17694a"),
+    (30.0, "警戒", "#54606d"),
+    (40.0, "恐慌", "#9a3a24"),
+    (float("inf"), "極度恐慌", "#a82417"),
+)
+
+
+def vix_zone(v: float) -> tuple[str, str]:
+    """回傳（分區名稱, 顏色）。門檻為慣用分界，非官方定義。"""
+    for hi, name, color in VIX_ZONES:
+        if v < hi:
+            return name, color
+    return VIX_ZONES[-1][1], VIX_ZONES[-1][2]
+
+
+def fg_color(v: float) -> str:
+    """與頁面前端 colorOf() 相同的分級配色（0–24 極度恐懼 … 76–100 極度貪婪）。"""
+    if v <= 24:
+        return "#0a7d43"
+    if v <= 44:
+        return "#17694a"
+    if v <= 55:
+        return "#54606d"
+    if v <= 75:
+        return "#9a3a24"
+    return "#a82417"
+
+
+def _fred_series(sid: str, min_obs: int) -> list[tuple[str, float]]:
+    """FRED 序列（ISO 日期, 值），已排序並剔除缺值。
+
+    FRED 以 "." 或空字串表示缺值（假日、未公布），必須略過，否則會被當成 0
+    而產生假的變動與假的百分位。
+    """
+    txt = fetch_url(FRED_CSV + sid)
+    lines = [ln for ln in txt.strip().splitlines() if ln.strip()]
+    if len(lines) < 2:
+        raise RuntimeError(f"FRED {sid} 回應過短（{len(lines)} 行）")
+    obs: list[tuple[str, float]] = []
+    for ln in lines[1:]:
+        parts = ln.split(",")
+        if len(parts) < 2:
+            continue
+        raw = parts[1].strip()
+        if raw in ("", ".", "NA", "NaN", "nan"):
+            continue
+        try:
+            obs.append((parts[0].strip(), float(raw)))
+        except ValueError:
+            continue
+    if len(obs) < min_obs:
+        raise RuntimeError(f"FRED {sid} 有效觀測值不足（{len(obs)} 筆，"
+                           f"至少需要 {min_obs} 筆）")
+    obs.sort()
+    return obs
+
+
+def get_vix_series() -> list[tuple[str, float]]:
+    return _fred_series("VIXCLS", SENT_MIN_OBS)
+
+
+def read_fg_snapshot(src: str) -> dict:
+    """從頁面讀出 FG_DATA 快照（恐懼貪婪指數）。
+
+    刻意「讀頁面」而不是另外算一份：恐懼貪婪指數由前端以 TWSE 即時資料重算，
+    頁面內的 FG_DATA 就是它唯一的快照來源。另算一份會出現兩個版本互相矛盾。
+    """
+    m = re.search(r"/\*SNAP:FG_DATA\*/\s*var FG_DATA\s*=\s*(\{.*?\});\s*/\*SNAP:/FG_DATA\*/",
+                  src, re.S)
+    if not m:
+        raise RuntimeError("頁面缺少 FG_DATA 快照，無法建立市場情緒區塊")
+    try:
+        d = json.loads(m.group(1))
+    except json.JSONDecodeError as e:
+        raise RuntimeError(f"FG_DATA 不是合法 JSON：{e}") from e
+    if not isinstance(d, dict) or "value" not in d or "asOf" not in d:
+        raise RuntimeError("FG_DATA 缺少 value／asOf 欄位")
+    return d
+
+
+def build_sentiment_snapshot(fg: dict) -> dict:
+    """VIX（FRED）與恐懼貪婪指數（頁面快照）的並排資料。
+
+    純函式（除網路抓取外）：同一份回應重跑逐位元相同，無隨機、無時間相依。
+    """
+    obs = get_vix_series()
+    last_d, last_v = obs[-1]
+    prev_v = obs[-2][1]
+
+    hist = obs[-SENT_WINDOW:]
+    pctl_win = obs[-SENT_PCTL_MAX:]
+    below = sum(1 for _, v in pctl_win if v <= last_v)
+    pctl = below / len(pctl_win) * 100.0
+
+    zone, color = vix_zone(last_v)
+
+    fg_v = float(fg["value"])
+    fg_hist = [{"d": str(h["d"]), "v": float(h["v"])}
+               for h in (fg.get("history") or []) if "d" in h and "v" in h]
+
+    # 同向／分歧：把兩者都換成「恐懼程度 0–100」（越高越恐懼）再比。
+    #   · 恐懼貪婪指數本身 0=極度恐懼、100=極度貪婪 → 恐懼程度 = 100 − 值
+    #   · VIX 用「在近期觀測中的百分位」代表相對高低，避免硬套絕對門檻
+    fear_fg = 100.0 - fg_v
+    fear_vix = pctl
+    diff = abs(fear_fg - fear_vix)
+    avg = (fear_fg + fear_vix) / 2.0
+    if diff <= 20:
+        if avg >= 60:
+            agree, tone = "兩者同向偏恐懼", "fear"
+        elif avg <= 40:
+            agree, tone = "兩者同向偏平靜／貪婪", "greed"
+        else:
+            agree, tone = "兩者同向、情緒中性", "neutral"
+    else:
+        agree, tone = "兩者訊號分歧", "mixed"
+
+    return {
+        "vix": {"d": last_d, "v": last_v, "prev": prev_v, "chg": last_v - prev_v,
+                "hist": [{"d": d, "v": v} for d, v in hist],
+                "pctl": pctl, "n": len(pctl_win),
+                "start": pctl_win[0][0], "end": pctl_win[-1][0],
+                "lo": min(v for _, v in hist), "hi": max(v for _, v in hist),
+                "zone": zone, "color": color},
+        "fg": {"d": str(fg["asOf"]), "v": fg_v,
+               "label": str(fg.get("label") or ""), "color": fg_color(fg_v),
+               "hist": fg_hist},
+        "agree": {"diff": diff, "txt": agree, "tone": tone,
+                  "fearFg": fear_fg, "fearVix": fear_vix},
+    }
+
+
+def _spark(hist: list[dict], lo: float, hi: float,
+           x0: float = 10.0, x1: float = 290.0,
+           y0: float = 74.0, y1: float = 10.0) -> dict:
+    """迷你走勢線的座標（viewBox 300×90）。"""
+    n = len(hist)
+    if n < 2:
+        return {"line": "", "area": "", "lx": x0, "ly": y0}
+    span = hi - lo
+    if span <= 0:
+        span = max(abs(hi) * 0.02, 1.0)
+    pts_: list[tuple[float, float]] = []
+    for i, h in enumerate(hist):
+        x = x0 + i * (x1 - x0) / (n - 1)
+        y = y0 - (h["v"] - lo) / span * (y0 - y1)
+        pts_.append((x, y))
+    line = "M" + " L".join(f"{x:.1f} {y:.1f}" for x, y in pts_)
+    area = (line + f" L{pts_[-1][0]:.1f} {y0:.1f} L{pts_[0][0]:.1f} {y0:.1f} Z")
+    return {"line": line, "area": area, "lx": pts_[-1][0], "ly": pts_[-1][1]}
+
+
+def _sent_panel(kind: str, title: str, src_note: str, val: float, dp: int,
+                unit: str, color: str, chip: str, asof: str,
+                meta: str, spark: dict, foot: str) -> str:
+    unit_html = f"<small>{esc(unit)}</small>" if unit else ""
+    return (
+        f'      <div class="sent-panel sent-{kind}">\n'
+        f'        <div class="sent-head"><b>{esc(title)}</b>'
+        f'<span class="sent-src">{esc(src_note)}</span></div>\n'
+        f'        <div class="sent-main">\n'
+        f'          <div class="sent-val num" id="sent-{kind}-val" '
+        f'style="color:{color}">{val:,.{dp}f}{unit_html}</div>\n'
+        f'          <span class="sent-chip" id="sent-{kind}-chip" '
+        f'style="color:{color};border-color:{color}">{esc(chip)}</span>\n'
+        f'        </div>\n'
+        f'        <div class="sent-meta" id="sent-{kind}-meta">{meta}</div>\n'
+        f'        <svg class="sent-spark" viewBox="0 0 300 90" role="img" '
+        f'aria-label="{esc(title)} 近期走勢">\n'
+        f'          <path class="sent-area" id="sent-{kind}-area" d="{spark["area"]}"/>\n'
+        f'          <path class="sent-line" id="sent-{kind}-line" d="{spark["line"]}" '
+        f'style="stroke:{color}"/>\n'
+        f'          <circle class="sent-dot" id="sent-{kind}-dot" '
+        f'cx="{spark["lx"]:.1f}" cy="{spark["ly"]:.1f}" r="3.6" fill="{color}"/>\n'
+        f'        </svg>\n'
+        f'        <div class="sent-foot" id="sent-{kind}-foot">{foot}</div>\n'
+        f'      </div>')
+
+
+def build_sentiment_html(sent: dict) -> str:
+    """市場情緒區塊的靜態 HTML（SNAP:SENTIMENT）。
+
+    直接由伺服器端渲染，因此即使瀏覽器無法連外也看得到數字。
+    """
+    vx, fg, ag = sent["vix"], sent["fg"], sent["agree"]
+
+    chg = vx["chg"]
+    if abs(chg) < 0.005:
+        chg_html = '<span class="sent-chg is-flat">持平</span>'
+    else:
+        cls = "is-up" if chg > 0 else "is-down"
+        arrow = "▲" if chg > 0 else "▼"
+        chg_html = f'<span class="sent-chg {cls}">{arrow} {abs(chg):.2f}</span>'
+    vix_meta = (f'{chg_html}<span class="sent-prev">前值 {vx["prev"]:.2f}</span>'
+                f'<span class="sent-prev">近 {vx["n"]} 筆百分位 {vx["pctl"]:.0f}%</span>')
+    vix_foot = (f'觀測日 {esc(vx["d"])}　·　近期區間 {vx["lo"]:.2f} – {vx["hi"]:.2f}'
+                f'（{len(vx["hist"])} 筆）')
+
+    fg_meta = (f'<span class="sent-prev">總分 0 – 100</span>'
+               f'<span class="sent-prev">恐懼程度 {ag["fearFg"]:.0f}／100</span>')
+    fg_foot = (f'資料日期 {esc(fg["d"][:4])}/{esc(fg["d"][4:6])}/{esc(fg["d"][6:8])}'
+               f'　·　本頁自行編製，非官方指數')
+
+    vix_spark = _spark(vx["hist"], vx["lo"], vx["hi"])
+    fg_lo = min((h["v"] for h in fg["hist"]), default=0.0)
+    fg_hi = max((h["v"] for h in fg["hist"]), default=100.0)
+    fg_spark = _spark(fg["hist"], fg_lo, fg_hi)
+
+    panels = "\n".join([
+        _sent_panel("vix", "VIX 恐慌指數", "FRED VIXCLS", vx["v"], 2, "",
+                    vx["color"], vx["zone"], vx["d"], vix_meta, vix_spark, vix_foot),
+        _sent_panel("fg", "恐懼貪婪指數", "本頁編製", fg["v"], 1, "",
+                    fg["color"], fg["label"], fg["d"], fg_meta, fg_spark, fg_foot),
+    ])
+
+    tone_cls = {"fear": "is-fear", "greed": "is-greed",
+                "neutral": "is-neutral", "mixed": "is-mixed"}[ag["tone"]]
+    read = (
+        f'    <p class="sent-read {tone_cls}" id="sent-read">'
+        f'<b>綜合判讀：</b>{esc(ag["txt"])}。'
+        f'把兩者都換算成「恐懼程度 0–100」（越高越恐懼）後，'
+        f'恐懼貪婪指數為 <b>{ag["fearFg"]:.0f}</b>、'
+        f'VIX 百分位為 <b>{ag["fearVix"]:.0f}</b>，'
+        f'相差 <b>{ag["diff"]:.0f}</b> 分'
+        f'（相差 20 分以內視為同向）。'
+        f'兩者衡量的是<b>不同市場</b>：VIX 反映美股 S&amp;P 500 的隱含波動率，'
+        f'恐懼貪婪指數反映台股本身的價量與法人行為，'
+        f'因此出現分歧是正常現象，不代表任一數據有誤。</p>')
+
+    return f'    <div class="sent-grid" id="sent-grid">\n{panels}\n    </div>\n{read}'
+
+
+# --------------------------------------------------------------------------
 # 計算
 # --------------------------------------------------------------------------
 def sma(vals: list[float], n: int) -> list[float | None]:
@@ -1573,6 +1820,10 @@ def build_regions(cfg: dict) -> dict[str, str]:
     if cfg.get("corr"):
         R["CORR_DATA"] = (build_corr_svg(cfg["corr"]) + "\n"
                           + build_corr_html(cfg["corr"]))
+    # 市場情緒：VIX（FRED）與恐懼貪婪指數（頁面 FG_DATA 快照）並排。
+    # 取得失敗時 cfg["sent"] 為 None → 不列入 regions，頁面既有區塊原樣保留。
+    if cfg.get("sent"):
+        R["SENTIMENT"] = build_sentiment_html(cfg["sent"])
     return R
 
 
@@ -1631,7 +1882,8 @@ def verify_output(html: str, regions: dict[str, str]) -> None:
         if tag in "".join(regions.values()):
             raise RuntimeError(f"輸出內容含異常字串：{tag}")
     for region in ("SVG", "CXLIST", "LISTGAIN", "LISTLOSE", "LISTTSMC", "RANKBAR",
-                   "FOOTB", "INST_DATA", "MACRO_DATA", "CORR_DATA"):
+                   "FOOTB", "INST_DATA", "MACRO_DATA", "CORR_DATA",
+                   "SENTIMENT"):
         body = _region_body(html, region)
         if not body or len(body.group(2).strip()) < 50:
             raise RuntimeError(f"{region} 內容過短或空白")
@@ -1697,7 +1949,12 @@ def atomic_write(path: str, text: str) -> None:
 # --------------------------------------------------------------------------
 # main
 # --------------------------------------------------------------------------
-def collect() -> dict:
+def collect(src: str | None = None) -> dict:
+    """抓取並計算所有區塊資料。
+
+    src 為「目前頁面內容」：市場情緒區塊需要讀出頁面內的 FG_DATA 快照
+    （恐懼貪婪指數的唯一來源）。未提供時該區塊為 None，頁面既有內容原樣保留。
+    """
     print("[1/7] 抓取 STOCK_DAY_ALL（全市場每日收盤行情）…")
     rows, ad = get_stock_day_all()
     print(f"      → {len(rows):,d} 檔，資料日期 {ad}")
@@ -1793,7 +2050,7 @@ def collect() -> dict:
           f"價格軸 {ax['lo']:,.0f}–{ax['hi']:,.0f}（{len(ax['ticks'])} 格）；"
           f"量軸上限 {vl['vmax']:,.0f} 億")
 
-    print("[7/8] 抓取總經指標（FRED 6 項 ＋ TWSE 大盤本益比）…")
+    print("[7/9] 抓取總經指標（FRED 6 項 ＋ TWSE 大盤本益比）…")
     try:
         macro = build_macro_snapshot()
         for it in macro["items"]:
@@ -1806,7 +2063,7 @@ def collect() -> dict:
         print(f"      ! 總經指標取得失敗（{type(e).__name__}: {e}）"
               f" → 保留頁面既有區塊，不覆寫")
 
-    print(f"[8/8] 計算台股 vs 美債 10 年期殖利率相關性（近 {CORR_WINDOW} 個交易日）…")
+    print(f"[8/9] 計算台股 vs 美債 10 年期殖利率相關性（近 {CORR_WINDOW} 個交易日）…")
     try:
         corr = build_corr_snapshot(hist)
         print(f"      → {corr['n']} 個交易日（{corr['start']} – {corr['asOf']}）；"
@@ -1820,13 +2077,30 @@ def collect() -> dict:
         print(f"      ! 相關性計算失敗（{type(e).__name__}: {e}）"
               f" → 保留頁面既有區塊，不覆寫")
 
+    print("[9/9] 建立市場情緒區塊（VIX 與恐懼貪婪指數並排）…")
+    try:
+        if src is None:
+            raise RuntimeError("未提供頁面內容，無法讀取 FG_DATA 快照")
+        sent = build_sentiment_snapshot(read_fg_snapshot(src))
+        vx, fg, ag = sent["vix"], sent["fg"], sent["agree"]
+        print(f"      → VIX {vx['v']:.2f}（{vx['zone']}，{vx['d']}，"
+              f"近 {vx['n']} 筆百分位 {vx['pctl']:.0f}%）；"
+              f"恐懼貪婪 {fg['v']:.1f}（{fg['label']}，{fg['d']}）；"
+              f"{ag['txt']}（相差 {ag['diff']:.0f} 分）")
+    except Exception as e:  # noqa: BLE001
+        # 市場情緒屬補充資訊，來源（FRED）與證交所主資料不同步。失敗時保留頁面既有
+        # 區塊並印出警告，不讓整個每日更新中斷；也絕不寫入空白或 0。
+        sent = None
+        print(f"      ! 市場情緒區塊建立失敗（{type(e).__name__}: {e}）"
+              f" → 保留頁面既有區塊，不覆寫")
+
     return {"rows": rows, "date": ad, "mkt": mkt, "hist": hist, "ohlc": ohlc,
             "today_close": ohlc["close"], "prev_close": hist[-2]["close"],
             "prev_ad": hist[-2]["date"], "win": win, "win_ma5": win_ma5,
             "win_ma20": win_ma20, "win_prev": win_prev, "crosses_all": c_all,
             "crosses_in_win": c_win, "label_rows": lrows, "uni_n": len(uni),
             "gain": gain, "lose": lose, "tsmc": tsmc, "ax": ax, "vl": vl,
-            "inst": inst, "macro": macro, "corr": corr}
+            "inst": inst, "macro": macro, "corr": corr, "sent": sent}
 
 
 def main() -> int:
@@ -1851,7 +2125,7 @@ def main() -> int:
         return 2
 
     try:
-        cfg = collect()
+        cfg = collect(src)
 
         # 檔案中「目前」的快照時間：只取 JS_SNAPAT 區塊的值。
         # （先前用「檔案中所有日期取 min」，會抓到快取日期字串，永遠是舊值。）

@@ -916,6 +916,42 @@
   }
   @media(max-width:520px){.fg-comps{grid-template-columns:1fr;}}
 
+  /* ---------- 市場情緒（VIX 與恐懼貪婪指數並排） ---------- */
+  .sent-card{margin-top:18px;}
+  .sent-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:12px;}
+  .sent-panel{border:1px solid var(--line);border-radius:12px;padding:14px 15px 12px;background:var(--surface-2);min-width:0;}
+  .sent-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:8px;}
+  .sent-head b{font-size:13.5px;font-weight:680;}
+  .sent-src{font-size:10.5px;color:var(--ink-3);white-space:nowrap;flex:0 0 auto;}
+  .sent-main{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
+  .sent-val{font-size:30px;font-weight:700;line-height:1.1;letter-spacing:.2px;}
+  .sent-val small{font-size:12px;font-weight:600;opacity:.7;margin-left:3px;}
+  .sent-chip{display:inline-flex;align-items:center;font-size:11.5px;font-weight:660;
+    padding:2px 9px;border-radius:999px;border:1px solid currentColor;background:var(--surface);}
+  .sent-meta{margin-top:8px;display:flex;flex-wrap:wrap;gap:4px 10px;font-size:11.5px;color:var(--ink-2);}
+  .sent-chg{font-weight:660;}
+  .sent-chg.is-up{color:#d62b1c;}
+  .sent-chg.is-down{color:#0a7d43;}
+  .sent-chg.is-flat{color:var(--ink-3);}
+  .sent-prev{color:var(--ink-3);}
+  .sent-spark{width:100%;height:auto;display:block;margin-top:10px;}
+  .sent-area{fill:rgba(20,48,79,.07);stroke:none;}
+  .sent-line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round;}
+  .sent-foot{margin-top:6px;font-size:10.5px;color:var(--ink-3);line-height:1.6;}
+  .sent-read{margin:14px 0 0;padding:10px 13px;border-radius:10px;font-size:12.5px;line-height:1.8;
+    border:1px solid var(--line);background:var(--surface-2);color:var(--ink-2);}
+  .sent-read b{color:var(--ink);}
+  .sent-read.is-fear{border-color:#f6cfc9;background:#fef6f4;}
+  .sent-read.is-greed{border-color:#c2e5d2;background:#e8f6ee;}
+  .sent-read.is-neutral{border-color:var(--line);background:var(--surface-2);}
+  .sent-read.is-mixed{border-color:#f0dfc0;background:#fdf8ef;}
+  .sent-note{margin:14px 0 0;padding-top:11px;border-top:1px dashed var(--line);
+    font-size:11.5px;line-height:1.85;color:var(--ink-3);}
+  .sent-note b{color:var(--ink-2);}
+  .sent-note code{font-family:var(--mono);font-size:10.5px;background:var(--surface-2);
+    border:1px solid var(--line-2);border-radius:4px;padding:0 4px;}
+  @media(max-width:760px){.sent-grid{grid-template-columns:1fr;}}
+
   /* ---------- 法人資金動向（三大法人買賣超） ---------- */
   .inst-card{margin-top:18px;}
   .inst-actions{display:inline-flex;align-items:center;gap:8px;}
@@ -1181,6 +1217,62 @@
     <p class="fg-note" id="fg-note">
       <b>編製方式：</b>本指數為<b>本頁自行編製</b>的台股市場情緒指標（<b>非</b>官方或交易所發布之指數），以臺灣證券交易所公開資料計算 6 個分項後<b>等權平均</b>：動能（收盤相對 MA20）、波動（20 日年化波動度，越低越貪婪）、廣度（上漲家數 ÷（上漲＋下跌））、量能（成交金額相對 20 日均量，方向由 5 日漲跌決定）、槓桿（融資餘額 5 日變化）、法人（三大法人 5 日買賣超 ÷ 5 日成交金額）。各分項先映射為 0–100 分後平均為總分；分級為 0–24 極度恐懼、25–44 恐懼、45–55 中性、56–75 貪婪、76–100 極度貪婪。分項資料不足時不納入平均。<br>
       <b>即時更新：</b>點右上「更新」後，瀏覽器以 <code>fetch</code> 直接呼叫 <code>www.twse.com.tw</code> 之 MI_5MINS_HIST（指數歷史）、FMTQIK（成交金額）、MI_INDEX type=MS（漲跌家數）、MI_MARGN（融資餘額）、BFI82U（三大法人買賣超）等端點並重算；若連線失敗（離線或端點異常）則保留內建快照並標示，不會顯示空白或錯誤數字。歷史走勢線於更新時僅重算最新一日，過去各日沿用內建快照之計算值。
+    </p>
+  </section>
+
+  <!-- ================= 市場情緒（VIX 與恐懼貪婪指數並排）================= -->
+  <section class="card sent-card" aria-labelledby="sent-t">
+    <div class="card-head">
+      <h2 id="sent-t">市場情緒 <span class="inst-en">Market Sentiment</span></h2>
+      <span class="sub">VIX 恐慌指數（美股）與恐懼貪婪指數（台股）並排對照</span>
+    </div>
+
+    <!--SNAP:SENTIMENT-->    <div class="sent-grid" id="sent-grid">
+      <div class="sent-panel sent-vix">
+        <div class="sent-head"><b>VIX 恐慌指數</b><span class="sent-src">FRED VIXCLS</span></div>
+        <div class="sent-main">
+          <div class="sent-val num" id="sent-vix-val" style="color:#54606d">26.80</div>
+          <span class="sent-chip" id="sent-vix-chip" style="color:#54606d;border-color:#54606d">警戒</span>
+        </div>
+        <div class="sent-meta" id="sent-vix-meta"><span class="sent-chg is-down">▼ 1.49</span><span class="sent-prev">前值 28.29</span><span class="sent-prev">近 40 筆百分位 90%</span></div>
+        <svg class="sent-spark" viewBox="0 0 300 90" role="img" aria-label="VIX 恐慌指數 近期走勢">
+          <path class="sent-area" id="sent-vix-area" d="M10.0 62.8 L19.7 67.9 L29.3 71.7 L39.0 73.8 L48.6 66.0 L58.3 64.6 L67.9 68.1 L77.6 71.0 L87.2 73.0 L96.9 72.0 L106.6 64.7 L116.2 58.9 L125.9 60.0 L135.5 74.0 L145.2 35.6 L154.8 44.0 L164.5 63.0 L174.1 64.5 L183.8 71.1 L193.4 67.1 L203.1 65.1 L212.8 53.1 L222.4 44.6 L232.1 47.6 L241.7 34.7 L251.4 10.0 L261.0 40.8 L270.7 41.6 L280.3 35.2 L290.0 40.2 L290.0 74.0 L10.0 74.0 Z"/>
+          <path class="sent-line" id="sent-vix-line" d="M10.0 62.8 L19.7 67.9 L29.3 71.7 L39.0 73.8 L48.6 66.0 L58.3 64.6 L67.9 68.1 L77.6 71.0 L87.2 73.0 L96.9 72.0 L106.6 64.7 L116.2 58.9 L125.9 60.0 L135.5 74.0 L145.2 35.6 L154.8 44.0 L164.5 63.0 L174.1 64.5 L183.8 71.1 L193.4 67.1 L203.1 65.1 L212.8 53.1 L222.4 44.6 L232.1 47.6 L241.7 34.7 L251.4 10.0 L261.0 40.8 L270.7 41.6 L280.3 35.2 L290.0 40.2" style="stroke:#54606d"/>
+          <circle class="sent-dot" id="sent-vix-dot" cx="290.0" cy="40.2" r="3.6" fill="#54606d"/>
+        </svg>
+        <div class="sent-foot" id="sent-vix-foot">觀測日 2026-11-26　·　近期區間 16.61 – 35.89（30 筆）</div>
+      </div>
+      <div class="sent-panel sent-fg">
+        <div class="sent-head"><b>恐懼貪婪指數</b><span class="sent-src">本頁編製</span></div>
+        <div class="sent-main">
+          <div class="sent-val num" id="sent-fg-val" style="color:#17694a">26.8</div>
+          <span class="sent-chip" id="sent-fg-chip" style="color:#17694a;border-color:#17694a">恐懼</span>
+        </div>
+        <div class="sent-meta" id="sent-fg-meta"><span class="sent-prev">總分 0 – 100</span><span class="sent-prev">恐懼程度 73／100</span></div>
+        <svg class="sent-spark" viewBox="0 0 300 90" role="img" aria-label="恐懼貪婪指數 近期走勢">
+          <path class="sent-area" id="sent-fg-area" d="M10.0 46.4 L19.7 15.4 L29.3 32.2 L39.0 27.4 L48.6 15.0 L58.3 29.4 L67.9 25.1 L77.6 13.5 L87.2 28.5 L96.9 40.8 L106.6 19.9 L116.2 51.2 L125.9 48.3 L135.5 53.5 L145.2 71.6 L154.8 43.6 L164.5 50.9 L174.1 35.0 L183.8 40.4 L193.4 10.0 L203.1 44.5 L212.8 47.9 L222.4 43.4 L232.1 56.8 L241.7 64.9 L251.4 48.4 L261.0 45.5 L270.7 74.0 L280.3 35.9 L290.0 41.2 L290.0 74.0 L10.0 74.0 Z"/>
+          <path class="sent-line" id="sent-fg-line" d="M10.0 46.4 L19.7 15.4 L29.3 32.2 L39.0 27.4 L48.6 15.0 L58.3 29.4 L67.9 25.1 L77.6 13.5 L87.2 28.5 L96.9 40.8 L106.6 19.9 L116.2 51.2 L125.9 48.3 L135.5 53.5 L145.2 71.6 L154.8 43.6 L164.5 50.9 L174.1 35.0 L183.8 40.4 L193.4 10.0 L203.1 44.5 L212.8 47.9 L222.4 43.4 L232.1 56.8 L241.7 64.9 L251.4 48.4 L261.0 45.5 L270.7 74.0 L280.3 35.9 L290.0 41.2" style="stroke:#17694a"/>
+          <circle class="sent-dot" id="sent-fg-dot" cx="290.0" cy="41.2" r="3.6" fill="#17694a"/>
+        </svg>
+        <div class="sent-foot" id="sent-fg-foot">資料日期 2026/11/27　·　本頁自行編製，非官方指數</div>
+      </div>
+    </div>
+    <p class="sent-read is-fear" id="sent-read"><b>綜合判讀：</b>兩者同向偏恐懼。把兩者都換算成「恐懼程度 0–100」（越高越恐懼）後，恐懼貪婪指數為 <b>73</b>、VIX 百分位為 <b>90</b>，相差 <b>17</b> 分（相差 20 分以內視為同向）。兩者衡量的是<b>不同市場</b>：VIX 反映美股 S&amp;P 500 的隱含波動率，恐懼貪婪指數反映台股本身的價量與法人行為，因此出現分歧是正常現象，不代表任一數據有誤。</p><!--/SNAP:SENTIMENT-->
+
+    <p class="sent-note" id="sent-note">
+      <b>為什麼並排而不是合成一個分數：</b>兩者衡量的是<b>不同市場、不同方法</b>。
+      <b>VIX</b> 是 CBOE 以 S&amp;P 500 選擇權隱含波動率編製的官方指數（本頁取自 <b>FRED</b> <code>VIXCLS</code>），
+      反映的是<b>美股</b>投資人對未來 30 天波動的預期；
+      <b>恐懼貪婪指數</b>則是<b>本頁自行以台股資料編製</b>（價量、漲跌家數、融資餘額、三大法人），
+      反映的是<b>台股</b>本身的市場氣氛，<b>非官方指數</b>。
+      把兩者平均成一個數字會製造一個不存在的指標，因此本區塊只並排呈現、各自標示來源與觀測日。
+      <br>
+      <b>VIX 分區</b>（極度平靜／平靜／警戒／恐慌／極度恐慌）為市場慣用的粗略分界，<b>非官方定義</b>，僅供閱讀輔助。
+      <b>百分位</b>為最新值在近一年（最多 252 筆）觀測值中的相對位置，用來表達「相對高低」而非絕對門檻。
+      <br>
+      <b>綜合判讀</b>把兩者都換算成「恐懼程度 0–100」（越高越恐懼）後比較：恐懼貪婪指數取 <code>100 − 指數值</code>，
+      VIX 取其百分位；相差 20 分以內視為同向。兩者出現分歧是正常現象，<b>不代表任一數據有誤</b>。
+      本區塊僅為公開資料之整理，<b>不構成投資建議</b>。
     </p>
   </section>
 
@@ -3137,6 +3229,35 @@
       if(gs) gs.setAttribute("aria-label", "恐懼貪婪指數目前 " + v.toFixed(1) + " 分，對應狀態「" + lab + "」");
       var aEl = $("fg-asof");
       if(aEl) aEl.textContent = fmtD(d.asOf);
+
+      /* 同步「市場情緒」區塊的恐懼貪婪面板：兩處顯示同一個指數，若不同步就會
+         出現同一頁兩個不同數字的矛盾。VIX 面板不動（來源是 FRED，前端不重抓）。 */
+      var sv = $("sent-fg-val"), sc = $("sent-fg-chip"), sm = $("sent-fg-meta"),
+          sf = $("sent-fg-foot"), sl = $("sent-fg-line"), sa = $("sent-fg-area"),
+          sd = $("sent-fg-dot");
+      if(sv){ sv.textContent = v.toFixed(1); sv.style.color = col; }
+      if(sc){ sc.textContent = lab; sc.style.color = col; sc.style.borderColor = col; }
+      if(sm) sm.innerHTML = '<span class="sent-prev">總分 0 – 100</span>' +
+                            '<span class="sent-prev">恐懼程度 ' + (100 - v).toFixed(0) + '／100</span>';
+      if(sf) sf.textContent = "資料日期 " + fmtD(d.asOf) + "　·　本頁自行編製，非官方指數";
+      if(sl && sa && sd && (d.history || []).length > 1){
+        var sh = d.history, slo = sh[0].v, shi = sh[0].v, si;
+        for(si=1;si<sh.length;si++){ if(sh[si].v<slo) slo=sh[si].v; if(sh[si].v>shi) shi=sh[si].v; }
+        var ssp = (shi - slo) || 1, spts = [], sx, sy;
+        for(si=0;si<sh.length;si++){
+          sx = 10 + si*(290-10)/(sh.length-1);
+          sy = 74 - (sh[si].v - slo)/ssp*(74-10);
+          spts.push([sx,sy]);
+        }
+        var sline = "M" + spts.map(function(q){ return q[0].toFixed(1)+" "+q[1].toFixed(1); }).join(" L");
+        sl.setAttribute("d", sline);
+        sa.setAttribute("d", sline + " L" + spts[spts.length-1][0].toFixed(1) + " 74 L" +
+                        spts[0][0].toFixed(1) + " 74 Z");
+        sd.setAttribute("cx", spts[spts.length-1][0].toFixed(1));
+        sd.setAttribute("cy", spts[spts.length-1][1].toFixed(1));
+        sd.setAttribute("fill", col);
+        sl.style.stroke = col;
+      }
 
       var h = d.history || [];
       if(h.length > 1){

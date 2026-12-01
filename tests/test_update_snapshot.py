@@ -830,10 +830,13 @@ class TestNormalTradingDay(unittest.TestCase):
         self.assertEqual(survivors, [], f"以下區塊未被更新：{survivors}")
         self.assertNotIn(sentinel, out)
 
-    def test_expected_region_set_is_30(self):
-        self.assertEqual(len(H.EXPECTED_REGIONS), 30)
+    def test_expected_region_set_is_32(self):
+        # 32 = 原 30 個區塊 + MACRO_DATA（總經指標）+ SENTIMENT（市場情緒）。
+        # 這個數字刻意寫死：新增區塊時必須同步更新 _harness.EXPECTED_REGIONS，
+        # 否則「marker 以外的位元組不得變動」那條測試會漏掉新區塊。
+        self.assertEqual(len(H.EXPECTED_REGIONS), 32)
 
-    def test_source_has_all_30_markers(self):
+    def test_source_has_all_32_markers(self):
         src = H.repo_index_html()
         for name in sorted(H.EXPECTED_REGIONS):
             self.assertIsNotNone(us._region_body(src, name), f"index.html 缺 marker {name}")
@@ -2974,6 +2977,94 @@ class TestCorrelation(unittest.TestCase):
         self.assertEqual(region_body(after, "CORR_DATA"),
                          region_body(before.decode(), "CORR_DATA"),
                          "相關性失敗時既有區塊被改動了")
+
+
+class TestSentiment(unittest.TestCase):
+    """市場情緒區塊的契約：VIX 與恐懼貪婪並排、不合成假指標、失敗時不覆寫。"""
+
+    def _fg(self) -> dict:
+        return us.read_fg_snapshot(H.repo_index_html())
+
+    def test_fg_snapshot_is_read_from_the_page_not_recomputed(self):
+        """恐懼貪婪指數必須取自頁面 FG_DATA，否則會出現兩個互相矛盾的版本。"""
+        fg = self._fg()
+        self.assertIn("value", fg)
+        self.assertIn("asOf", fg)
+        self.assertIsInstance(fg["history"], list)
+        self.assertGreater(len(fg["history"]), 1)
+
+    def test_vix_series_skips_missing_values(self):
+        """FRED 以 "." 表示缺值，必須略過，不可當成 0。"""
+        with H.FakeAPI():
+            obs = us.get_vix_series()
+        self.assertGreaterEqual(len(obs), us.SENT_MIN_OBS)
+        self.assertEqual(obs, sorted(obs), "序列必須依日期排序")
+        for d, v in obs:
+            self.assertRegex(d, r"^\d{4}-\d{2}-\d{2}$")
+            self.assertGreater(v, 0.0, "VIX 不應出現 0（缺值被誤當成 0）")
+
+    def test_snapshot_has_both_panels_and_no_synthetic_score(self):
+        with H.FakeAPI():
+            sent = us.build_sentiment_snapshot(self._fg())
+        self.assertIn("vix", sent)
+        self.assertIn("fg", sent)
+        # 兩者衡量不同市場，不得合成單一分數。
+        for bad in ("score", "combined", "index", "avg"):
+            self.assertNotIn(bad, sent, f"不應出現合成指標欄位 {bad}")
+        self.assertGreaterEqual(sent["vix"]["pctl"], 0.0)
+        self.assertLessEqual(sent["vix"]["pctl"], 100.0)
+        self.assertEqual(sent["vix"]["d"], sent["vix"]["hist"][-1]["d"])
+        self.assertEqual(sent["vix"]["v"], sent["vix"]["hist"][-1]["v"])
+
+    def test_snapshot_is_deterministic(self):
+        with H.FakeAPI():
+            a = us.build_sentiment_snapshot(self._fg())
+            b = us.build_sentiment_snapshot(self._fg())
+        self.assertEqual(a, b, "同一份資料重跑必須逐位元相同")
+
+    def test_agreement_uses_fear_scale_for_both(self):
+        """同向／分歧的判讀必須把兩者都換成「恐懼程度 0–100」再比。"""
+        with H.FakeAPI():
+            sent = us.build_sentiment_snapshot(self._fg())
+        ag = sent["agree"]
+        self.assertAlmostEqual(ag["fearFg"], 100.0 - sent["fg"]["v"], places=6)
+        self.assertAlmostEqual(ag["fearVix"], sent["vix"]["pctl"], places=6)
+        self.assertAlmostEqual(ag["diff"], abs(ag["fearFg"] - ag["fearVix"]), places=6)
+        self.assertIn(ag["tone"], ("fear", "greed", "neutral", "mixed"))
+
+    def test_rendered_region_has_both_panels_and_no_placeholder(self):
+        _, p, _, _ = clean_run()
+        out = open(p, encoding="utf-8").read()
+        body = region_body(out, "SENTIMENT")
+        self.assertIn("sent-vix-val", body)
+        self.assertIn("sent-fg-val", body)
+        self.assertIn("<svg", body)
+        self.assertIn("</svg>", body)
+        self.assertIn("sent-read", body)
+        for bad in ("None", "nan", "NaN", "undefined", "資料載入中"):
+            self.assertNotIn(bad, body, f"SENTIMENT 含異常字串 {bad}")
+
+    def test_vix_failure_keeps_existing_block(self):
+        """FRED 取不到時必須保留頁面既有區塊，且不得寫入空白或 0。"""
+        _, p, before, _ = clean_run()
+        api = H.FakeAPI()
+        api.faults_url = {H.URL_FRED + "VIXCLS": "http500"}
+        with api:
+            r = H.run_cli(["--file", p])
+        self.assertEqual(r.rc, 0, f"市場情緒失敗不應讓整個更新失敗\n{r.err}")
+        self.assertIn("市場情緒區塊建立失敗", r.out)
+        after = open(p, encoding="utf-8").read()
+        self.assertEqual(region_body(after, "SENTIMENT"),
+                         region_body(before.decode(), "SENTIMENT"),
+                         "市場情緒失敗時既有區塊被改動了")
+
+    def test_frontend_syncs_the_fg_panel(self):
+        """前端重算恐懼貪婪後，必須同步市場情緒區塊的面板，否則同頁兩數字矛盾。"""
+        src = H.repo_index_html()
+        for el in ("sent-fg-val", "sent-fg-chip", "sent-fg-meta",
+                   "sent-fg-foot", "sent-fg-line", "sent-fg-area", "sent-fg-dot"):
+            self.assertIn(el, src, f"前端缺少 {el} 的同步目標")
+        self.assertIn('$("sent-fg-val")', src, "前端未同步 sent-fg-val")
 
 
 if __name__ == "__main__":
