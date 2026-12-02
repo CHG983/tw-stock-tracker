@@ -2078,6 +2078,7 @@ def collect(src: str | None = None) -> dict:
               f" → 保留頁面既有區塊，不覆寫")
 
     print("[9/9] 建立市場情緒區塊（VIX 與恐懼貪婪指數並排）…")
+    sent_err = None
     try:
         if src is None:
             raise RuntimeError("未提供頁面內容，無法讀取 FG_DATA 快照")
@@ -2091,7 +2092,8 @@ def collect(src: str | None = None) -> dict:
         # 市場情緒屬補充資訊，來源（FRED）與證交所主資料不同步。失敗時保留頁面既有
         # 區塊並印出警告，不讓整個每日更新中斷；也絕不寫入空白或 0。
         sent = None
-        print(f"      ! 市場情緒區塊建立失敗（{type(e).__name__}: {e}）"
+        sent_err = f"{type(e).__name__}: {e}"
+        print(f"      ! 市場情緒區塊建立失敗（{sent_err}）"
               f" → 保留頁面既有區塊，不覆寫")
 
     return {"rows": rows, "date": ad, "mkt": mkt, "hist": hist, "ohlc": ohlc,
@@ -2100,7 +2102,73 @@ def collect(src: str | None = None) -> dict:
             "win_ma20": win_ma20, "win_prev": win_prev, "crosses_all": c_all,
             "crosses_in_win": c_win, "label_rows": lrows, "uni_n": len(uni),
             "gain": gain, "lose": lose, "tsmc": tsmc, "ax": ax, "vl": vl,
-            "inst": inst, "macro": macro, "corr": corr, "sent": sent}
+            "inst": inst, "macro": macro, "corr": corr, "sent": sent,
+            "sent_err": sent_err}
+
+
+def _write_summary(path: str | None, md: str) -> None:
+    """寫出 Step Summary。失敗不影響主流程（摘要只是輔助資訊）。"""
+    if not path:
+        return
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(md)
+        print(f"已寫出 Step Summary：{path}")
+    except OSError as e:  # noqa: BLE001
+        print(f"WARN: 無法寫出 Step Summary（{e}），不影響快照更新。",
+              file=sys.stderr)
+
+
+def build_step_summary(cfg: dict) -> str:
+    """產生 GitHub Actions Step Summary 的 Markdown（市場情緒區塊）。
+
+    設計原則：
+      · 只呈現「實際抓到的數字」，並各自標示觀測日 —— 兩個指標來源不同步，
+        不可假裝同一天。
+      · 取不到就明說「本次未取得」，**絕不補 0 或沿用舊值假裝成功**。
+      · 不合成單一分數（VIX 與恐懼貪婪衡量不同市場、不同方法）。
+    """
+    sent = cfg.get("sent")
+    lines: list[str] = ["### 市場情緒（VIX 與恐懼貪婪指數）", ""]
+
+    if not sent:
+        err = cfg.get("sent_err") or "未取得"
+        lines += [f"> ⚠️ 本次未取得市場情緒資料（`{err}`）。",
+                  "> 頁面既有區塊已保留，未覆寫。", ""]
+        return "\n".join(lines)
+
+    vx, fg, ag = sent["vix"], sent["fg"], sent["agree"]
+
+    def _iso(d: str) -> str:
+        """把 20261127 這種緊湊日期正規化成 2026-11-27，與 VIX 的格式一致。
+
+        只做顯示正規化，不改動資料本身；無法辨識就原樣輸出。
+        """
+        s = str(d).strip()
+        if re.fullmatch(r"\d{8}", s):
+            return f"{s[0:4]}-{s[4:6]}-{s[6:8]}"
+        return s
+
+    lines += [
+        "| 指標 | 數值 | 分區 | 觀測日 | 來源 |",
+        "| --- | ---: | --- | --- | --- |",
+        f"| VIX 恐慌指數 | **{vx['v']:.2f}** | {vx['zone']} | {_iso(vx['d'])} | FRED `VIXCLS` |",
+        f"| 恐懼貪婪指數 | **{fg['v']:.1f}** | {fg['label'] or '—'} | {_iso(fg['d'])} | 本頁以台股資料編製 |",
+        "",
+        f"**綜合判讀：{ag['txt']}**",
+        "",
+        f"- 換算成「恐懼程度 0–100」：恐懼貪婪 **{ag['fearFg']:.0f}**、"
+        f"VIX 百分位 **{ag['fearVix']:.0f}**（相差 {ag['diff']:.0f} 分，20 分以內視為同向）",
+        f"- VIX 百分位基準：近 {vx['n']} 筆觀測（{vx['start']} – {vx['end']}）",
+        f"- VIX 前期值 {vx['prev']:.2f}（變動 {vx['chg']:+.2f}）；"
+        f"近期區間 {vx['lo']:.2f} – {vx['hi']:.2f}",
+        "",
+        "<sub>VIX 反映美股 S&amp;P 500 隱含波動率；恐懼貪婪指數反映台股。"
+        "兩者衡量不同市場、方法不同，故並列呈現而不合成單一分數。"
+        "VIX 分區門檻為市場慣用粗略分界，非官方定義。</sub>",
+        "",
+    ]
+    return "\n".join(lines)
 
 
 def main() -> int:
@@ -2113,6 +2181,9 @@ def main() -> int:
                     help="端點尚未釋出當日資料時，視為「本次略過」並以 0 結束"
                          "（不寫檔、輸出 CHANGED=0）；真正的錯誤仍會失敗。"
                          "供排程觸發使用；手動觸發刻意不帶此旗標。")
+    ap.add_argument("--summary-out", default=None, metavar="PATH",
+                    help="把市場情緒摘要以 Markdown 寫入指定檔案（供 GitHub Actions "
+                         "Step Summary 使用）。未指定則不寫。")
     args = ap.parse_args()
 
     path = args.file
@@ -2126,6 +2197,12 @@ def main() -> int:
 
     try:
         cfg = collect(src)
+
+        # 市場情緒摘要（VIX 與恐懼貪婪指數）→ Step Summary。
+        # 寫在 collect() 之後、建置之前：即使後續驗証失敗，摘要仍能說明本次抓到的數字。
+        _write_summary(args.summary_out,
+                       build_step_summary({"sent": cfg.get("sent"),
+                                           "sent_err": cfg.get("sent_err")}))
 
         # 檔案中「目前」的快照時間：只取 JS_SNAPAT 區塊的值。
         # （先前用「檔案中所有日期取 min」，會抓到快取日期字串，永遠是舊值。）
@@ -2169,6 +2246,10 @@ def main() -> int:
         print("端點尚未釋出當日資料 → 本次略過，不寫入任何檔案（原檔保留）；"
               "待下一個整點再試。", file=sys.stderr)
         print("CHANGED=0")
+        _write_summary(args.summary_out,
+                       "### 市場情緒（VIX 與恐懼貪婪指數）\n\n"
+                       f"> ⏭️ 本次略過：端點尚未釋出當日資料（`{type(e).__name__}`）。\n"
+                       "> 未寫入任何檔案，頁面既有區塊保留。\n")
         return 0
     except Exception as e:  # noqa: BLE001
         print(f"\nERROR: {type(e).__name__}: {e}", file=sys.stderr)

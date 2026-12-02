@@ -3067,5 +3067,80 @@ class TestSentiment(unittest.TestCase):
         self.assertIn('$("sent-fg-val")', src, "前端未同步 sent-fg-val")
 
 
+class TestStepSummary(unittest.TestCase):
+    """市場情緒 Step Summary 的契約：兩個數字都要出現、各自標示觀測日、
+    取不到時明說而未取得（不得補 0）、且確實接進 workflow。"""
+
+    def _sent(self) -> dict:
+        with H.FakeAPI():
+            return us.build_sentiment_snapshot(
+                us.read_fg_snapshot(H.repo_index_html()))
+
+    def test_summary_shows_both_numbers_with_their_own_dates(self):
+        sent = self._sent()
+        md = us.build_step_summary({"sent": sent, "sent_err": None})
+        vx, fg = sent["vix"], sent["fg"]
+        self.assertIn(f"{vx['v']:.2f}", md, "摘要缺少 VIX 數值")
+        self.assertIn(f"{fg['v']:.1f}", md, "摘要缺少恐懼貪婪數值")
+        self.assertIn(vx["d"], md, "摘要缺少 VIX 觀測日")
+        # 恐懼貪婪的 asOf 可能是 20261127 這種緊湊格式，摘要須正規化成 2026-11-27。
+        fg_d = str(fg["d"])
+        fg_iso = (f"{fg_d[0:4]}-{fg_d[4:6]}-{fg_d[6:8]}"
+                  if len(fg_d) == 8 and fg_d.isdigit() else fg_d)
+        self.assertIn(fg_iso, md, "摘要缺少恐懼貪婪觀測日（或未正規化）")
+        self.assertIn(sent["agree"]["txt"], md, "摘要缺少綜合判讀")
+        self.assertIn("VIXCLS", md, "摘要未標示 VIX 來源")
+
+    def test_summary_has_no_synthetic_combined_score(self):
+        md = us.build_step_summary({"sent": self._sent(), "sent_err": None})
+        for bad in ("綜合指數", "合成分數", "combined score"):
+            self.assertNotIn(bad, md, f"摘要不應出現合成指標 {bad}")
+
+    def test_summary_says_unavailable_instead_of_zero(self):
+        """取不到時必須明說未取得，且不得出現任何數值假裝成功。"""
+        md = us.build_step_summary({"sent": None,
+                                    "sent_err": "HTTPError: 500"})
+        self.assertIn("未取得", md)
+        self.assertIn("HTTPError: 500", md, "摘要應帶出失敗原因")
+        self.assertIn("未覆寫", md, "摘要應說明既有區塊已保留")
+        self.assertNotIn("**0.00**", md, "失敗時不得補 0")
+        self.assertNotIn("**0.0**", md, "失敗時不得補 0")
+
+    def test_cli_writes_summary_file(self):
+        d = tempfile.mkdtemp(prefix="twstock-sum-")
+        p = os.path.join(d, "index.html")
+        H.write_html(p)
+        out_md = os.path.join(d, "summary.md")
+        with H.FakeAPI():
+            r = H.run_cli(["--file", p, "--summary-out", out_md])
+        self.assertEqual(r.rc, 0, r.err)
+        self.assertTrue(os.path.exists(out_md), "未寫出 Step Summary 檔案")
+        md = open(out_md, encoding="utf-8").read()
+        self.assertIn("市場情緒", md)
+        self.assertIn("VIX", md)
+
+    def test_cli_without_summary_flag_writes_nothing(self):
+        """未指定 --summary-out 時不得產生任何摘要檔（避免污染 repo）。"""
+        d = tempfile.mkdtemp(prefix="twstock-sum-")
+        p = os.path.join(d, "index.html")
+        H.write_html(p)
+        with H.FakeAPI():
+            r = H.run_cli(["--file", p])
+        self.assertEqual(r.rc, 0, r.err)
+        self.assertEqual([f for f in os.listdir(d) if f.endswith(".md")], [])
+
+    def test_workflow_appends_summary_to_step_summary(self):
+        wf = os.path.join(H.ROOT, ".github", "workflows", "update-snapshot.yml")
+        with open(wf, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("--summary-out", text, "workflow 未傳 --summary-out")
+        self.assertIn("GITHUB_STEP_SUMMARY", text,
+                      "workflow 未把摘要寫進 Step Summary")
+        # 摘要步驟必須 always()，否則 update 失敗時就看不到原因。
+        self.assertIn("Append sentiment summary", text)
+        self.assertRegex(text, r"Append sentiment summary[\s\S]{0,200}if: always\(\)",
+                         "摘要步驟應為 if: always()")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
