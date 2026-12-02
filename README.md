@@ -112,7 +112,7 @@ python3 scripts/update_snapshot.py --file index.html --allow-not-ready
 | 7 | 抓取總經指標（FRED 6 項 ＋ TWSE `BWIBBU_ALL` 大盤本益比中位數） |
 | 8 | 計算台股加權指數 vs 美債 10 年期殖利率的相關性（近 60 個交易日） |
 | 9 | 建立市場情緒區塊（VIX 與恐懼貪婪指數並排），並輸出 Step Summary 用的 Markdown |
-| 10 | 只重寫標記之間的區塊（HTML 區塊用 `<!--SNAP:…-->`；位於 `<script>` 內的區塊用 `/*SNAP:…*/`，因為 HTML 註解在 `<script>` 內會被當成單行註解而破圖 JS），其餘 HTML／CSS／JS 完全不動 |
+| 寫入 | 只重寫標記之間的區塊（HTML 區塊用 `<!--SNAP:…-->`；位於 `<script>` 內的區塊用 `/*SNAP:…*/`，因為 HTML 註解在 `<script>` 內會被當成單行註解而破圖 JS），其餘 HTML／CSS／JS 完全不動。這不是獨立步驟，而是上面 9 步的寫入方式 |
 
 ### 台股 vs 美債殖利率 相關性
 
