@@ -83,9 +83,27 @@ jobs:
           else
             echo "手動觸發：資料不齊即失敗（嚴格檢查）。"
           fi
-          python3 scripts/update_snapshot.py --file index.html $extra | tee /tmp/snapshot.log
+          python3 scripts/update_snapshot.py --file index.html $extra \
+            --summary-out /tmp/sentiment-summary.md | tee /tmp/snapshot.log
           changed="$(sed -n 's/.*CHANGED=\([01]\).*/\1/p' /tmp/snapshot.log | tail -n1)"
           echo "changed=${changed:-0}" >> "$GITHUB_OUTPUT"
+
+      # 市場情緒摘要（VIX 與恐懼貪婪指數）寫進 Step Summary，方便每天直接看兩個數字。
+      # 即使 update step 失敗也照寫（if: always()），因為摘要本身會說明失敗原因。
+      - name: Append sentiment summary
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -s /tmp/sentiment-summary.md ]; then
+            cat /tmp/sentiment-summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "### 市場情緒（VIX 與恐懼貪婪指數）"
+              echo ""
+              echo "> ⚠️ 本次未產生摘要（快照更新步驟未完成）。"
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Commit and push if snapshot changed
         if: steps.upd.outputs.changed == '1'
