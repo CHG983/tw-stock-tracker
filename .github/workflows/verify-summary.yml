@@ -1,0 +1,31 @@
+name: verify-summary
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Generate summary exactly as the daily workflow does
+        run: |
+          set -euo pipefail
+          python3 scripts/update_snapshot.py --file index.html --allow-not-ready \
+            --summary-out /tmp/sentiment-summary.md | tail -5
+          echo "--- summary bytes: $(wc -c < /tmp/sentiment-summary.md) ---"
+          mkdir -p _verify
+          cp /tmp/sentiment-summary.md _verify/summary.md
+      - name: Commit summary for inspection
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add _verify/summary.md
+          git commit -m "chore: 驗證用 Step Summary 內容" || echo "no change"
+          git push origin main
