@@ -44,12 +44,14 @@ jobs:
           PY
       - name: Run tests
         run: python3 -m unittest discover -s tests -t . 2>&1 | tail -5
+      # 注意：GITHUB_TOKEN 無法推送 .github/workflows/ 下的檔案
+      # （GitHub 會以 "without workflows permission" 拒絕），
+      # 因此 update-snapshot.yml 由 API 另行提交，這裡只推其餘三個檔案。
       - name: Commit
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add scripts/update_snapshot.py tests/test_update_snapshot.py \
-                  .github/workflows/update-snapshot.yml README.md
+          git add scripts/update_snapshot.py tests/test_update_snapshot.py README.md
           git commit -m "feat: 市場情緒納入每日 workflow 的 Step Summary"
           git push origin main
