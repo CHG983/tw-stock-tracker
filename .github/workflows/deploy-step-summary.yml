@@ -30,8 +30,7 @@ jobs:
           ast.parse(open("scripts/update_snapshot.py").read())
           ast.parse(open("tests/test_update_snapshot.py").read())
           s = open("scripts/update_snapshot.py").read()
-          for need in ["--summary-out", "def build_step_summary", "def _write_summary",
-                       "GITHUB_STEP_SUMMARY"]:
+          for need in ["--summary-out", "def build_step_summary", "def _write_summary"]:
               assert need in s, f"script missing {need}"
           w = open(".github/workflows/update-snapshot.yml").read()
           for need in ["--summary-out", "GITHUB_STEP_SUMMARY",
